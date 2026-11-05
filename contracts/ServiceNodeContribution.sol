@@ -28,6 +28,7 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
     IERC20                                        public immutable SESH;
     IServiceNodeRewards                           public immutable stakingRewardsContract;
     uint256                                       public immutable stakingRequirement;
+    uint256                                       public immutable minContribution;
 
     // Service Node
     BN256G1.G1Point                               public blsPubkey;
@@ -97,6 +98,8 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
     /// funds the total required staking requirement of the contract.
     /// Finalisation being the registration of the node on
     /// `stakingRewardsContract`
+    /// @param _minContribution The smallest contribution, and the smallest amount
+    /// that may be left to fill.
     constructor(
         address _stakingRewardsContract,
         uint256 _maxContributors,
@@ -105,12 +108,14 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         IServiceNodeRewards.ServiceNodeParams memory params,
         IServiceNodeRewards.ReservedContributor[] memory reserved,
         address _operator,
-        bool _manualFinalize
+        bool _manualFinalize,
+        uint256 _minContribution
     ) nzAddr(_stakingRewardsContract) nzUint(_maxContributors) {
         stakingRewardsContract = IServiceNodeRewards(_stakingRewardsContract);
         stakingRequirement     = stakingRewardsContract.stakingRequirement();
         SESH                   = IERC20(stakingRewardsContract.designatedToken());
         maxContributors        = _maxContributors;
+        minContribution        = _minContribution;
         operator               = _operator;
         address nilBeneficiary = address(0);
         _resetUpdateAndContribute(key, sig, params, reserved, _manualFinalize, nilBeneficiary, 0);
@@ -204,6 +209,8 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
             // NOTE: Check contribution meets min requirements and running sum
             // doesn't exceed a full stake
             uint256 minContrib     = calcMinimumContribution(remaining, i, maxContributors);
+            if (minContrib < minContribution)
+                minContrib = minContribution;
             uint256 contribAmount  = reserved[i].amount;
 
             if (contribAmount < minContrib)
@@ -221,6 +228,7 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
 
             unchecked { i += 1; }
         }
+        checkRemainder(remaining);
 
         emit UpdateReservedContributors(reserved);
     }
@@ -285,11 +293,16 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         }
 
         // NOTE: Verify the contribution
+        if (amount < minContribution)
+            revert ContributionBelowMinAmount(amount, minContribution);
         ReservedContribution storage reserved = reservedContributions[caller];
         if (reserved.amount > 0 && !reserved.received) {
-            // NOTE: Check amount is sufficient
+            // NOTE: Check amount is the reserved amount.  More would let a withdrawal leave less
+            // than `minContribution` to fill; a top-up can follow instead.
             if (amount < reserved.amount)
                 revert ContributionBelowReservedAmount(amount, reserved.amount);
+            if (amount > reserved.amount)
+                revert ContributionAboveReservedAmount(amount, reserved.amount);
 
             // NOTE: Mark their contribution as having been received
             reserved.received = true;
@@ -320,6 +333,7 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         uint256 currReservedContribution = totalReservedContribution();
         if ((currTotalContribution + currReservedContribution) > stakingRequirement)
             revert ContributionExceedsStakingRequirement(currTotalContribution, currReservedContribution, stakingRequirement);
+        checkRemainder(stakingRequirement - currTotalContribution - currReservedContribution);
 
         if (_contributorAddresses.length > maxContributors)
             revert MaxContributorsExceeded(maxContributors);
@@ -565,7 +579,16 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
             _contributorAddresses.length + reservedContributorThatHaveNotContributedYetCount,
             maxContributors
         );
+        if (result < minContribution)
+            result = minContribution;
         return result;
+    }
+
+    /// @dev Reverts if `remaining`, what is left to fill outside the reservations, is
+    /// between 0 and `minContribution`, as nobody could fill it.
+    function checkRemainder(uint256 remaining) private view {
+        if (remaining != 0 && remaining < minContribution)
+            revert RemainderBelowMinContribution(remaining, minContribution);
     }
 
     function calcMinimumContribution(

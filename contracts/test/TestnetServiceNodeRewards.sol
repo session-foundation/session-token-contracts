@@ -22,7 +22,7 @@ contract TestnetServiceNodeRewards is ServiceNodeRewards {
             uint64 serviceNodeID                        = ids[i];
             IServiceNodeRewards.ServiceNode memory node = this.serviceNodes(serviceNodeID);
             require(node.operator != address(0));
-            _exitBLSPublicKey(serviceNodeID, node.deposit);
+            _exitBLSPublicKey(serviceNodeID, _toOxenExact(node.deposit));
             unchecked { i += 1; }
         }
     }

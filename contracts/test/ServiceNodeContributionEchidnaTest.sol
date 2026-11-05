@@ -76,7 +76,8 @@ contract ServiceNodeContributionEchidnaTest {
             /*serviceNodeParams*/ snParams,
             /*reserved*/          reserved,
             /*operator*/          snOperator,
-            /*manualFinalize*/    false
+            /*manualFinalize*/    false,
+            /*minContribution*/   1
         );
 
         assert(snContribution.maxContributors() == snRewards.maxContributors());

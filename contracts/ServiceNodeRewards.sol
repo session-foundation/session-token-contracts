@@ -2,6 +2,7 @@
 pragma solidity ^0.8.26;
 
 import "./interfaces/IServiceNodeRewards.sol";
+import "./interfaces/IRewardRatePool.sol";
 
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
@@ -13,9 +14,10 @@ import "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 
 /// @title Service Node Rewards Contract
 /// @notice This contract manages the rewards and public keys for service nodes.
+/// Amounts oxend reads are kept in oxend atomic units; tokens move as those amounts x `unitRatio`.
 contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableUpgradeable, IServiceNodeRewards {
 
-    uint256 public constant VERSION = 1;
+    uint256 public constant VERSION = 2;
 
     using SafeERC20 for IERC20;
 
@@ -32,6 +34,9 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     // contributor may not initiate a leave request within the initial LEAVE_DELAY:
     uint256 public constant SMALL_CONTRIBUTOR_LEAVE_DELAY = 30 days;
     uint256 public constant SMALL_CONTRIBUTOR_DIVISOR = 4;
+    uint16  public constant MAX_FEE = 10000;
+    // `claimRewards` calls the pool's `payoutReleased` at most this often
+    uint256 public constant POOL_RELEASE_INTERVAL = 12 hours;
 
     uint64 public nextServiceNodeID;
     uint256 public totalNodes;
@@ -45,7 +50,9 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     bytes32 public liquidateTag;
     bytes32 public hashToG2Tag;
 
-    uint256 public stakingRequirement;
+    // In oxend atomic units; `stakingRequirement()` returns it in token atomic units
+    /// @custom:oz-renamed-from stakingRequirement
+    uint256 internal _stakingRequirement;
     uint256 public maxContributors;
     uint256 public liquidatorRewardRatio;
     uint256 public poolShareOfLiquidationRatio;
@@ -89,7 +96,8 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
 
         designatedToken             = IERC20(token_);
         foundationPool              = IERC20(foundationPool_);
-        stakingRequirement          = stakingRequirement_;
+        _stakingRequirement         = stakingRequirement_;
+        unitRatio                   = 1;
         maxContributors             = maxContributors_;
         liquidatorRewardRatio       = liquidatorRewardRatio_;
         poolShareOfLiquidationRatio = poolShareOfLiquidationRatio_;
@@ -108,8 +116,23 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         __Pausable_init();
     }
 
+    /// @notice Switches the contract to a new token.  Run once through `ProxyAdmin.upgradeAndCall`,
+    /// after the new token covering the old token balance x `ratio` has been sent in.
+    ///
+    /// @param newToken The token used for stakes and rewards from now on
+    /// @param ratio The new token's atomic units per oxend atomic unit
+    /// @param newClaimThreshold The claim threshold in the new token's atomic units
+    function initializeV2(IERC20 newToken, uint256 ratio, uint256 newClaimThreshold) external reinitializer(2) {
+        designatedToken = newToken;
+        unitRatio       = ratio;
+        claimThreshold  = newClaimThreshold;
+        emit ClaimThresholdUpdated(newClaimThreshold);
+    }
+
     mapping(uint64 => ServiceNode) private _serviceNodes;
-    mapping(address => Recipient) public recipients;
+    // In oxend atomic units; `recipients()` returns them in token atomic units
+    /// @custom:oz-renamed-from recipients
+    mapping(address => Recipient) internal _recipients;
     // Maps a bls public key (G1Point) to a serviceNodeID
     mapping(bytes blsPubkey => uint64 serviceNodeID) public serviceNodeIDs;
 
@@ -157,6 +180,12 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
 
     // Tracks the node ID that is associated with the Ed25519 public key
     mapping(uint256 ed25519Pubkey => uint64 serviceNodeID) public ed25519ToServiceNodeID;
+
+    // Token atomic units per oxend atomic unit
+    uint256 public unitRatio;
+
+    // When `claimRewards` last called the pool's `payoutReleased`
+    uint256 public lastPoolReleaseTrigger;
 
     // EVENTS
     event NewSeededServiceNode(uint64 indexed serviceNodeID, BN256G1.G1Point blsPubkey, uint256 ed25519Pubkey);
@@ -227,6 +256,9 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     error ServiceNodeDoesntExist(uint64 serviceNodeID);
     error SignatureExpired(uint64 serviceNodeID, uint256 timestamp, uint256 currenttime);
     error SmallContributorLeaveTooEarly(uint64 serviceNodeID, address contributor);
+    error NotAMultipleOfUnitRatio(uint256 amount, uint256 ratio);
+    error ZeroContribution(uint256 index);
+    error FeeTooHigh(uint16 fee);
 
     //////////////////////////////////////////////////////////////
     //                                                          //
@@ -267,7 +299,7 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
             revert NullAddress();
         }
 
-        if (recipients[recipientAddress].rewards >= recipientRewards) {
+        if (_recipients[recipientAddress].rewards >= recipientRewards) {
             revert RecipientRewardsTooLow();
         }
 
@@ -278,19 +310,19 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
             validateSignatureOrRevert(ids, blsSignature, Hm);
         }
 
-        uint256 previousBalance = recipients[recipientAddress].rewards;
-        recipients[recipientAddress].rewards = recipientRewards;
-        emit RewardsBalanceUpdated(recipientAddress, recipientRewards, previousBalance);
+        uint256 previousBalance = _recipients[recipientAddress].rewards;
+        _recipients[recipientAddress].rewards = recipientRewards;
+        emit RewardsBalanceUpdated(recipientAddress, _toToken(recipientRewards), _toToken(previousBalance));
     }
 
     /// @dev Internal function to handle reward claims. Will transfer the
     /// requested amount of our token to claimingAddress, up to the available rewards
     /// @param claimingAddress The address claiming the rewards.
-    /// @param amount The amount of rewards to claim.
+    /// @param amount The amount of rewards to claim, in oxend atomic units.
     function _claimRewards(address claimingAddress, uint256 amount) internal {
         // NOTE: Verify the claim amounts
-        uint256 claimedRewards = recipients[claimingAddress].claimed;
-        uint256 totalRewards = recipients[claimingAddress].rewards;
+        uint256 claimedRewards = _recipients[claimingAddress].claimed;
+        uint256 totalRewards = _recipients[claimingAddress].rewards;
         uint256 maxAmount = totalRewards - claimedRewards;
         if (amount > maxAmount)
             revert MaxClaimExceeded();
@@ -303,27 +335,35 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         }
 
         // NOTE: Accumulate the claims for the current cycle
-        currentClaimTotal += amount;
+        uint256 tokenAmount = _toToken(amount);
+        currentClaimTotal += tokenAmount;
         if (currentClaimTotal > claimThreshold) revert ClaimThresholdExceeded();
 
         // NOTE: Allocate rewards
-        recipients[claimingAddress].claimed += amount;
-        emit RewardsClaimed(claimingAddress, amount);
-        SafeERC20.safeTransfer(designatedToken, claimingAddress, amount);
+        _recipients[claimingAddress].claimed += amount;
+        emit RewardsClaimed(claimingAddress, tokenAmount);
+
+        // NOTE: Keep this contract funded for what oxend has credited from the pool
+        if (block.timestamp >= lastPoolReleaseTrigger + POOL_RELEASE_INTERVAL) {
+            lastPoolReleaseTrigger = block.timestamp;
+            IRewardRatePool(address(foundationPool)).payoutReleased();
+        }
+
+        SafeERC20.safeTransfer(designatedToken, claimingAddress, tokenAmount);
     }
 
     /// @notice Claim all available rewards for the active wallet invoking the claim.
     function claimRewards() public {
-        uint256 claimedRewards = recipients[msg.sender].claimed;
-        uint256 totalRewards = recipients[msg.sender].rewards;
+        uint256 claimedRewards = _recipients[msg.sender].claimed;
+        uint256 totalRewards = _recipients[msg.sender].rewards;
         uint256 amountToRedeem = totalRewards - claimedRewards;
         _claimRewards(msg.sender, amountToRedeem);
     }
 
     /// @notice Claim a specific amount of rewards for the active wallet invoking the claim.
-    /// @param amount The amount of rewards to claim.
+    /// @param amount The amount of rewards to claim, in token atomic units: a multiple of `unitRatio`.
     function claimRewards(uint256 amount) public {
-        _claimRewards(msg.sender, amount);
+        _claimRewards(msg.sender, _toOxenExact(amount));
     }
 
     /// MANAGING BLS PUBLIC KEY LIST
@@ -359,7 +399,8 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     /// @param contributors Optional array of contributors for
     /// multi-contribution nodes. If specified, the first entry must be set to
     /// the operator of the node (the current interacting wallet e.g:
-    /// `msg.sender`).
+    /// `msg.sender`).  Staked amounts are in token atomic units and sum to
+    /// `stakingRequirement()`.
     ///
     /// If this list is empty, it is assumed that the node is to be registered
     /// as a solo node with the beneficiary set to the current interacting
@@ -370,24 +411,37 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         ServiceNodeParams memory serviceNodeParams,
         Contributor[] memory contributors
     ) external whenNotPaused whenStarted {
+        uint256 requirement        = _stakingRequirement;
         uint256 contributorsLength = contributors.length;
         if (contributorsLength > maxContributors)
             revert MaxContributorsExceeded();
+        if (serviceNodeParams.fee > MAX_FEE)
+            revert FeeTooHigh(serviceNodeParams.fee);
         if (contributorsLength > 0) {
+            // NOTE: Convert the amounts to oxend atomic units, rounding down
             uint256 totalAmount = 0;
+            uint256 totalOxen   = 0;
             for (uint256 i = 0; i < contributorsLength; ) {
-                totalAmount += contributors[i].stakedAmount;
+                uint256 amount = contributors[i].stakedAmount;
+                contributors[i].stakedAmount = amount / unitRatio;
+                if (contributors[i].stakedAmount == 0)
+                    revert ZeroContribution(i);
+                totalAmount += amount;
+                totalOxen   += contributors[i].stakedAmount;
                 unchecked { i += 1; }
             }
-            if (totalAmount != stakingRequirement)
-                revert ContributionTotalMismatch(stakingRequirement, totalAmount);
+            if (totalAmount != _toToken(requirement))
+                revert ContributionTotalMismatch(_toToken(requirement), totalAmount);
+
+            // NOTE: The operator takes what the rounding left short
+            contributors[0].stakedAmount += requirement - totalOxen;
 
             // The operator must contribute >= 25% of the total staking requirement:
-            if (contributors[0].stakedAmount * 4 < stakingRequirement)
+            if (contributors[0].stakedAmount * 4 < requirement)
                 revert InsufficientOperatorContribution(contributors[0].stakedAmount);
         } else {
             contributors       = new Contributor[](1);
-            contributors[0]    = Contributor(Staker(/*addr*/ msg.sender, /*beneficiary*/ msg.sender), stakingRequirement);
+            contributors[0]    = Contributor(Staker(/*addr*/ msg.sender, /*beneficiary*/ msg.sender), requirement);
             contributorsLength = contributors.length;
         }
 
@@ -422,7 +476,7 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         _validateProofOfPossession(blsPubkey, blsSignature, operator, serviceNodeParams.serviceNodePubkey);
 
         (uint64 allocID, ServiceNode storage sn) = serviceNodeAdd(blsPubkey, serviceNodeParams.serviceNodePubkey);
-        sn.deposit                               = stakingRequirement;
+        sn.deposit                               = requirement;
         sn.operator                              = operator;
         for (uint256 i = 0; i < contributorsLength; ) {
             sn.contributors.push(contributors[i]);
@@ -431,15 +485,16 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
 
         updateBLSNonSignerThreshold();
         emit NewServiceNodeV2(allocID, msg.sender, blsPubkey, serviceNodeParams, contributors);
-        SafeERC20.safeTransferFrom(designatedToken, msg.sender, address(this), stakingRequirement);
+        SafeERC20.safeTransferFrom(designatedToken, msg.sender, address(this), _toToken(requirement));
     }
 
+    /// @dev This is internal to allow overriding in tests to bypass the BLS check.
     function _validateProofOfPossession(
         BN256G1.G1Point memory blsPubkey,
         BLSSignatureParams memory blsSignature,
         address caller,
         uint256 serviceNodePubkey
-    ) private {
+    ) internal virtual {
         bytes memory encodedMessage = abi.encodePacked(
             proofOfPossessionTag,
             blsPubkey.X,
@@ -657,18 +712,25 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         // Calculating how much liquidator is paid out
         emit ServiceNodeLiquidated(serviceNodeID, msg.sender, node.blsPubkey);
         uint256 ratioSum = poolShareOfLiquidationRatio + liquidatorRewardRatio + recipientRatio;
-        uint256 deposit = node.deposit;
-        uint256 liquidatorAmount = (deposit * liquidatorRewardRatio) / ratioSum;
-        uint256 poolAmount = deposit * poolShareOfLiquidationRatio == 0
+        uint256 liquidatorAmount = (_stakingRequirement * liquidatorRewardRatio) / ratioSum;
+        uint256 poolAmount = _stakingRequirement * poolShareOfLiquidationRatio == 0
             ? 0
-            : (deposit * poolShareOfLiquidationRatio - 1) / ratioSum + 1;
+            : (_stakingRequirement * poolShareOfLiquidationRatio - 1) / ratioSum + 1;
+        // The penalty can't exceed the operator's stake
+        uint256 operatorStake = node.contributors[0].stakedAmount;
+        if (liquidatorAmount + poolAmount > operatorStake) {
+            liquidatorAmount = (operatorStake * liquidatorRewardRatio) / (liquidatorRewardRatio + poolShareOfLiquidationRatio);
+            poolAmount = operatorStake - liquidatorAmount;
+        }
 
-        _exitBLSPublicKey(serviceNodeID, deposit - liquidatorAmount - poolAmount);
+        _exitBLSPublicKey(serviceNodeID, node.deposit - liquidatorAmount - poolAmount);
 
         // Transfer funds to pool and liquidator
-        if (liquidatorRewardRatio > 0) SafeERC20.safeTransfer(designatedToken, msg.sender, liquidatorAmount);
-        if (poolShareOfLiquidationRatio > 0)
-            SafeERC20.safeTransfer(designatedToken, address(foundationPool), poolAmount);
+        if (liquidatorRewardRatio > 0) SafeERC20.safeTransfer(designatedToken, msg.sender, _toToken(liquidatorAmount));
+        if (poolShareOfLiquidationRatio > 0) {
+            SafeERC20.forceApprove(designatedToken, address(foundationPool), _toToken(poolAmount));
+            IRewardRatePool(address(foundationPool)).deposit(_toToken(poolAmount));
+        }
     }
 
     /// @notice Seeds the public key list with an initial set of service nodes.
@@ -704,7 +766,7 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
 
             // NOTE: Add node to the smart contract
             (uint64 allocID, ServiceNode storage sn) = serviceNodeAdd(node.blsPubkey, node.ed25519Pubkey);
-            sn.deposit                               = stakingRequirement;
+            sn.deposit                               = _stakingRequirement;
             sn.operator                              = node.contributors[0].staker.addr;
             sn.addedTimestamp                        = node.addedTimestamp;
 
@@ -719,8 +781,8 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
                 unchecked { contribIndex += 1; }
             }
 
-            if (stakedAmountSum != stakingRequirement)
-                revert ContributionTotalMismatch(stakingRequirement, stakedAmountSum);
+            if (stakedAmountSum != _stakingRequirement)
+                revert ContributionTotalMismatch(_stakingRequirement, stakedAmountSum);
 
             emit NewSeededServiceNode(allocID, node.blsPubkey, node.ed25519Pubkey);
             unchecked { i += 1; }
@@ -900,11 +962,11 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     }
 
     /// @notice Setter function for staking requirement, only callable by owner
-    /// @param newRequirement the value being changed to
+    /// @param newRequirement the value being changed to, in token atomic units: a multiple of `unitRatio`
     function setStakingRequirement(uint256 newRequirement) public onlyOwner {
         if (newRequirement <= 0)
             revert PositiveNumberRequirement();
-        stakingRequirement = newRequirement;
+        _stakingRequirement = _toOxenExact(newRequirement);
         emit StakingRequirementUpdated(newRequirement);
     }
 
@@ -929,7 +991,7 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     }
 
     /// @notice Set the maximum amount of rewards allowed to claimed for a given
-    /// cycle in atomic $SENT. If the claimed amount over the period of
+    /// cycle in token atomic units. If the claimed amount over the period of
     /// `claimCycle` is exceeeded the rewards claim will revert.
     function setClaimThreshold(uint256 newMax) public onlyOwner {
         if (newMax <= 0)
@@ -985,11 +1047,13 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     ///
     /// This function reverts if the signature can not be verified against
     /// `hashToVerify`.
+    ///
+    /// @dev This is internal to allow overriding in tests to bypass the BLS check.
     function validateSignatureOrRevert(
         uint64[] memory listOfNonSigners,
         BLSSignatureParams memory blsSignature,
         BN256G2.G2Point memory hashToVerify
-    ) private {
+    ) internal virtual {
         BN256G1.G1Point memory blsPubkey;
         uint256 listOfNonSignersLength = listOfNonSigners.length;
         for (uint256 i = 0; i < listOfNonSignersLength; ) {
@@ -1036,9 +1100,43 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
 
     /// @notice Getter for a single service node given their service node ID
     /// @param serviceNodeID the unique identifier of the service node
-    /// @return Service Node Struct from the linked list of all nodes
-    function serviceNodes(uint64 serviceNodeID) external view returns (ServiceNode memory) {
-        return _serviceNodes[serviceNodeID];
+    /// @return sn Service Node Struct from the linked list of all nodes, amounts in token atomic units
+    function serviceNodes(uint64 serviceNodeID) external view returns (ServiceNode memory sn) {
+        sn = _serviceNodes[serviceNodeID];
+        sn.deposit = _toToken(sn.deposit);
+        for (uint256 i = 0; i < sn.contributors.length; ) {
+            sn.contributors[i].stakedAmount = _toToken(sn.contributors[i].stakedAmount);
+            unchecked { i += 1; }
+        }
+    }
+
+    /// @notice A recipient's reward and claimed totals, in token atomic units
+    function recipients(address recipientAddress) external view returns (uint256 rewards, uint256 claimed) {
+        Recipient storage recipient = _recipients[recipientAddress];
+        return (_toToken(recipient.rewards), _toToken(recipient.claimed));
+    }
+
+    /// @notice The staking requirement in token atomic units
+    function stakingRequirement() public view returns (uint256) {
+        return _toToken(_stakingRequirement);
+    }
+
+    /// @notice The staking requirement in oxend atomic units
+    function stakingRequirementOxen() external view returns (uint256) {
+        return _stakingRequirement;
+    }
+
+    /// @dev Converts oxend atomic units to token atomic units
+    function _toToken(uint256 oxenAmount) internal view returns (uint256) {
+        return oxenAmount * unitRatio;
+    }
+
+    /// @dev Converts token atomic units to oxend atomic units, reverting unless the amount is a
+    /// multiple of `unitRatio`
+    function _toOxenExact(uint256 tokenAmount) internal view returns (uint256) {
+        if (tokenAmount % unitRatio != 0)
+            revert NotAMultipleOfUnitRatio(tokenAmount, unitRatio);
+        return tokenAmount / unitRatio;
     }
 
     /// @notice Getter function for the aggregatePubkey

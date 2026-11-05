@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0
 pragma solidity ^0.8.26;
 
-import "./ServiceNodeContribution.sol";
+import "./ServiceNodeContributionDeployer.sol";
 import "./interfaces/IServiceNodeRewards.sol";
 import "./interfaces/IServiceNodeContributionFactory.sol";
 import "@openzeppelin/contracts-upgradeable/access/Ownable2StepUpgradeable.sol";
@@ -9,7 +9,7 @@ import "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
 
 contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeable, PausableUpgradeable, IServiceNodeContributionFactory {
 
-    uint256 public constant VERSION = 1;
+    uint256 public constant VERSION = 2;
 
     IServiceNodeRewards public stakingRewardsContract;
 
@@ -17,8 +17,14 @@ contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeabl
     /// factory
     mapping(address => bool) public deployedContracts;
 
+    /// The minimum contribution of contribution contracts deployed from now on
+    uint256 public minContribution;
+
     // Events
     event NewServiceNodeContributionContract(address indexed contributorContract, uint256 serviceNodePubkey, address operator);
+
+    // Errors
+    error PositiveNumberRequirement();
 
     function initialize(address _stakingRewardsContract) public initializer {
         stakingRewardsContract = IServiceNodeRewards(_stakingRewardsContract);
@@ -34,7 +40,7 @@ contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeabl
                     IServiceNodeRewards.ReservedContributor[] calldata reserved,
                     bool manualFinalize
     ) external whenNotPaused returns (address result) {
-        ServiceNodeContribution newContract = new ServiceNodeContribution(
+        result = address(ServiceNodeContributionDeployer.deploy(
             address(stakingRewardsContract),
             stakingRewardsContract.maxContributors(),
             key,
@@ -42,13 +48,19 @@ contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeabl
             params,
             reserved,
             msg.sender,
-            manualFinalize
-        );
-
-        result = address(newContract);
+            manualFinalize,
+            minContribution
+        ));
         deployedContracts[result] = true;
         emit NewServiceNodeContributionContract(result, params.serviceNodePubkey, msg.sender);
         return result;
+    }
+
+    /// @notice Set the minimum contribution, only callable by owner
+    function setMinContribution(uint256 newMinContribution) public onlyOwner {
+        if (newMinContribution == 0)
+            revert PositiveNumberRequirement();
+        minContribution = newMinContribution;
     }
 
     /// @notice Pause to prevent new multi-contrib contracts being deployed

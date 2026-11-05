@@ -1,5 +1,8 @@
 const { expect } = require("chai");
 const { ethers, upgrades } = require("hardhat");
+const { time } = require("@nomicfoundation/hardhat-network-helpers");
+const { anyValue } = require("@nomicfoundation/hardhat-chai-matchers/withArgs");
+const { linkedRewardsFactory, LINKED_LIBRARIES } = require("./util");
 
 async function verifySeedData(contractSN, seedEntry) {
     expect(contractSN.blsPubkey[0]).to.equal(BigInt(seedEntry.blsPubkey.X));
@@ -35,7 +38,7 @@ describe("ServiceNodeRewards Contract Tests", function () {
         // Get signers
         [owner, foundationPool] = await ethers.getSigners();
 
-        ServiceNodeRewardsMaster = await ethers.getContractFactory("ServiceNodeRewards");
+        ServiceNodeRewardsMaster = await linkedRewardsFactory("ServiceNodeRewards");
         serviceNodeRewards = await upgrades.deployProxy(ServiceNodeRewardsMaster, 
             [ await mockERC20.getAddress(),              // token address
             await foundationPool.getAddress(),         // foundation pool address
@@ -44,7 +47,7 @@ describe("ServiceNodeRewards Contract Tests", function () {
             1,                              // liquidator reward ratio
             1,                              // pool share of liquidation ratio
             8                               // recipient ratio
-            ]);
+            ], LINKED_LIBRARIES);
     });
 
     it("Should deploy and set the correct owner", async function () {
@@ -6683,5 +6686,96 @@ describe("ServiceNodeRewards Contract Tests", function () {
                 get_stakes(25, 76))).to.be.revertedWithCustomError(serviceNodeRewards, "ContributionTotalMismatch");
         });
 
+    });
+
+    describe("Token switch", function () {
+        const ratio = 250_000_000n;
+        const noSig = { sigs0: 0, sigs1: 0, sigs2: 0, sigs3: 0 };
+        const blsPubkey = {
+            X: BigInt("0x28852e6bd8fc98305370c1636e35d3b1fe30cb5d79e5392b1238f18a1f60a1ed"),
+            Y: BigInt("0x1d0a9ed200fc6762ce53b42d6c9173a11c233a8e41d634ec7014c00ebb5ed4b0"),
+        };
+        const blsPubkey2 = {
+            X: BigInt("0x12c59fb45c483177873406e5b74a2e6914fe25a591185f30d2788e737da6f2ed"),
+            Y: BigInt("0x016e56f330d11faaf90ec281b1c4184e98a52d4043075fcbe45a976de0f795ab"),
+        };
+        const snParams = (ed25519Pubkey, fee = 0) => ({ serviceNodePubkey: ed25519Pubkey, serviceNodeSignature1: 0, serviceNodeSignature2: 0, fee });
+        let token, pool, rewards, operator, contributor;
+
+        // A node registered with the old token, then the switch: the new token is sent in and
+        // both contracts are upgraded
+        beforeEach(async function () {
+            [owner, operator, contributor] = await ethers.getSigners();
+            token = await MockERC20.deploy("New Token", "NEW", staking_req * ratio * 10n);
+            const RewardRatePool = await ethers.getContractFactory("RewardRatePool");
+            pool = await upgrades.deployProxy(RewardRatePool, [ethers.ZeroAddress, await mockERC20.getAddress()]);
+            const Rewards = await linkedRewardsFactory("TestServiceNodeRewardsNoBLS");
+            rewards = await upgrades.deployProxy(Rewards, [await mockERC20.getAddress(), await pool.getAddress(), staking_req, 10, 1, 1, 8], LINKED_LIBRARIES);
+            await pool.setBeneficiary(await rewards.getAddress());
+            await rewards.start();
+            await mockERC20.approve(await rewards.getAddress(), staking_req);
+            await rewards.addBLSPublicKey(blsPubkey, noSig, snParams(1), []);
+
+            await token.transfer(await rewards.getAddress(), staking_req * ratio);
+            rewards = await upgrades.upgradeProxy(rewards, Rewards, { ...LINKED_LIBRARIES, call: { fn: "initializeV2", args: [await token.getAddress(), ratio, staking_req * ratio] } });
+            pool = await upgrades.upgradeProxy(pool, RewardRatePool, { call: "initializeV2" });
+        });
+
+        it("switches the token, keeping oxend's units", async function () {
+            expect(await rewards.designatedToken()).to.equal(await token.getAddress());
+            expect(await pool.SESH()).to.equal(await token.getAddress());
+            expect(await rewards.stakingRequirement()).to.equal(staking_req * ratio);
+            expect(await rewards.stakingRequirementOxen()).to.equal(staking_req);
+            expect((await rewards.serviceNodes(1)).deposit).to.equal(staking_req * ratio);
+            await expect(rewards.setStakingRequirement(ratio + 1n)).to.be.revertedWithCustomError(rewards, "NotAMultipleOfUnitRatio");
+        });
+
+        it("pays rewards in the new token", async function () {
+            await rewards.updateRewardsBalance(contributor.address, 100n, noSig, []);
+            const [rewarded] = await rewards.recipients(contributor.address);
+            expect(rewarded).to.equal(100n * ratio);
+            await expect(rewards.connect(contributor)["claimRewards(uint256)"](ratio + 1n))
+                .to.be.revertedWithCustomError(rewards, "NotAMultipleOfUnitRatio");
+            await rewards.connect(contributor)["claimRewards()"]();
+            expect(await token.balanceOf(contributor.address)).to.equal(100n * ratio);
+        });
+
+        it("releases the pool on a claim at most every 12 hours", async function () {
+            await token.approve(await pool.getAddress(), staking_req * ratio);
+            await pool.deposit(staking_req * ratio);
+            await time.increase(3600);
+            expect(await pool.rewardRateOxen()).to.equal(await pool.rewardRate() / ratio);
+            await rewards.updateRewardsBalance(contributor.address, 2n, noSig, []);
+            await expect(rewards.connect(contributor)["claimRewards(uint256)"](ratio)).to.emit(pool, "FundsReleased");
+            await expect(rewards.connect(contributor)["claimRewards(uint256)"](ratio)).not.to.emit(pool, "FundsReleased");
+        });
+
+        it("converts stakes to oxend units, the operator taking the rounding", async function () {
+            const requirement = staking_req * ratio;
+            const stakes = (operatorAmount) => [
+                { staker: { addr: operator.address, beneficiary: operator.address }, stakedAmount: operatorAmount },
+                { staker: { addr: contributor.address, beneficiary: contributor.address }, stakedAmount: requirement - operatorAmount },
+            ];
+            await token.transfer(operator.address, requirement);
+            await token.connect(operator).approve(await rewards.getAddress(), requirement);
+            await expect(rewards.connect(operator).addBLSPublicKey(blsPubkey2, noSig, snParams(2, 10001), stakes(requirement / 2n)))
+                .to.be.revertedWithCustomError(rewards, "FeeTooHigh");
+            await expect(rewards.connect(operator).addBLSPublicKey(blsPubkey2, noSig, snParams(2), stakes(requirement - 1n)))
+                .to.be.revertedWithCustomError(rewards, "ZeroContribution");
+            await rewards.connect(operator).addBLSPublicKey(blsPubkey2, noSig, snParams(2), stakes(requirement / 4n + 1n));
+            const sn = await rewards.serviceNodes(2);
+            expect(sn.contributors[0].stakedAmount).to.equal((staking_req / 4n + 1n) * ratio);
+            expect(sn.contributors[1].stakedAmount).to.equal((staking_req * 3n / 4n - 1n) * ratio);
+        });
+
+        it("caps the liquidation penalty at the operator's stake", async function () {
+            // A 10x requirement makes the penalty (2 of 10 parts of it) exceed node 1's whole stake
+            await rewards.setStakingRequirement(staking_req * ratio * 10n);
+            await time.increase(3 * 3600);
+            await expect(rewards.connect(contributor).liquidateBLSPublicKeyWithSignature(blsPubkey, await time.latest(), noSig, []))
+                .to.emit(rewards, "ServiceNodeExit").withArgs(1, contributor.address, 0, anyValue);
+            expect(await token.balanceOf(contributor.address)).to.equal(staking_req / 2n * ratio);
+            expect(await token.balanceOf(await pool.getAddress())).to.equal(staking_req / 2n * ratio);
+        });
     });
 });

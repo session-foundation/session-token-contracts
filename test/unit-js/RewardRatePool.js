@@ -106,4 +106,32 @@ describe("RewardRatePool Contract Tests", function () {
                                                            .emit(rewardRatePool, 'FundsReleased')
                                                            .withArgs(12819900000000); // (10000 - 15.1%) * 15.1%
     });
+
+    it("should release the payout due before taking a deposit", async function () {
+        await mockERC20.transfer(rewardRatePool, bigAtomicPrincipal);
+        await mockERC20.approve(rewardRatePool, bigAtomicPrincipal);
+        let last_paid = await rewardRatePool.lastPaidOutTime();
+        await time.setNextBlockTimestamp(last_paid + BigInt(seconds_in_year));
+        await expect(await rewardRatePool.deposit(bigAtomicPrincipal)).to
+                                                                      .emit(rewardRatePool, 'FundsReleased')
+                                                                      .withArgs(15100000000000);
+    });
+
+    it("should cap a release at the balance and skip an empty one", async function () {
+        await expect(await rewardRatePool.payoutReleased()).not.to.emit(rewardRatePool, 'FundsReleased');
+        await mockERC20.transfer(rewardRatePool, bigAtomicPrincipal);
+        let last_paid = await rewardRatePool.lastPaidOutTime();
+        await time.setNextBlockTimestamp(last_paid + BigInt(10 * seconds_in_year));
+        await expect(await rewardRatePool.payoutReleased()).to
+                                                           .emit(rewardRatePool, 'FundsReleased')
+                                                           .withArgs(bigAtomicPrincipal);
+    });
+
+    it("should set the beneficiary only while it is unset", async function () {
+        await expect(rewardRatePool.setBeneficiary(await mockERC20.getAddress()))
+            .to.be.revertedWithCustomError(rewardRatePool, 'BeneficiaryAlreadySet');
+        const newPool = await upgrades.deployProxy(RewardRatePool, [ethers.ZeroAddress, await mockERC20.getAddress()]);
+        await newPool.setBeneficiary(await serviceNodeRewards.getAddress());
+        expect(await newPool.beneficiary()).to.equal(await serviceNodeRewards.getAddress());
+    });
 });

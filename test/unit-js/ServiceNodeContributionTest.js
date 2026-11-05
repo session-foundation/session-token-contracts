@@ -1,6 +1,6 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
-const {getContractEvent} = require("./util");
+const {getContractEvent, linkedContributionFactory, LINKED_LIBRARIES} = require("./util");
 
 // NOTE: Constants
 const STAKING_TEST_AMNT = 15000000000000
@@ -136,7 +136,7 @@ describe("ServiceNodeContribution Contract Tests", function () {
     before(async function () {
         seshTokenContractFactory      = await ethers.getContractFactory("MockERC20");
         snRewardsContractFactory      = await ethers.getContractFactory("MockServiceNodeRewards");
-        snContributionContractFactory = await ethers.getContractFactory("ServiceNodeContributionFactory");
+        snContributionContractFactory = await linkedContributionFactory();
 
         const [owner, operator] = await ethers.getSigners();
     });
@@ -146,7 +146,7 @@ describe("ServiceNodeContribution Contract Tests", function () {
         // NOTE: Deploy contract instances
         seshToken             = await seshTokenContractFactory.deploy("SESH Token", "SESH", 240_000_000n * 1_000_000_000n);
         snRewards             = await snRewardsContractFactory.deploy(seshToken, STAKING_TEST_AMNT);
-        snContributionFactory = await upgrades.deployProxy(snContributionContractFactory, [await snRewards.getAddress()]);
+        snContributionFactory = await upgrades.deployProxy(snContributionContractFactory, [await snRewards.getAddress()], LINKED_LIBRARIES);
     });
 
     it("Verify staking rewards contract is set", async function () {
@@ -1170,24 +1170,19 @@ describe("ServiceNodeContribution Contract Tests", function () {
             expect(received).to.equal(false);
         });
 
-        it("Should allow reserved contributor to contribute more than their reserved funds", async function () {
+        it("Should prevent reserved contributor to contribute more than their reserved funds", async function () {
             await seshToken.transfer(reservedContributor1.address, contribution1 + 1);
             await seshToken.connect(reservedContributor1).approve(snContribution.getAddress(), contribution1 + 1);
 
             await expect(snContribution.connect(reservedContributor1).contributeFunds(contribution1 + 1, beneficiaryData))
-                .to.emit(snContribution, "NewContribution")
-                .withArgs(reservedContributor1.address, reservedContributor1.address, contribution1 + 1);
+                .to.be.revertedWithCustomError(snContribution, "ContributionAboveReservedAmount");
 
             const contribution = await snContribution.contributions(reservedContributor1.address);
-            expect(contribution).to.equal(contribution1 + 1);
+            expect(contribution).to.equal(0);
 
-            // NOTE: Check reserved slot amount remains at the same amount we
-            // initially reserved but is marked received
-            {
-                const [remainingReserved, received] = await snContribution.reservedContributions(reservedContributor1.address);
-                expect(remainingReserved).to.equal(contribution1);
-                expect(received).to.equal(true);
-            }
+            const [remainingReserved, received] = await snContribution.reservedContributions(reservedContributor1.address);
+            expect(remainingReserved).to.equal(contribution1);
+            expect(received).to.equal(false);
         });
 
         it("Should update minimum contribution based on reserved amounts", async function () {
@@ -1422,6 +1417,49 @@ describe("ServiceNodeContribution Contract Tests", function () {
             expect(params.serviceNodePubkey).to.equal(newNode.snParams.serviceNodePubkey);
             expect(params.serviceNodeSignature1).to.equal(newNode.snParams.serviceNodeSignature1);
             expect(params.serviceNodeSignature2).to.equal(newNode.snParams.serviceNodeSignature2);
+        });
+    });
+
+    describe("Minimum contribution", function () {
+        const minContribution = 1_000_000_000_000n;
+        const requirement = BigInt(STAKING_TEST_AMNT);
+
+        async function deployContract(reserved) {
+            const [owner, operator] = await ethers.getSigners();
+            await snContributionFactory.setMinContribution(minContribution);
+            const node = BLS_NODES[0];
+            const tx = await snContributionFactory.connect(operator).deploy(node.blsPubkey, node.blsSig, node.snParams, reserved, false);
+            const event = getContractEvent((await tx.wait()).logs, "NewServiceNodeContributionContract");
+            return ethers.getContractAt("ServiceNodeContribution", event.args[0]);
+        }
+
+        it("Refuses a contribution below the minimum or one leaving less than it to fill", async function () {
+            const [owner, operator, contributor] = await ethers.getSigners();
+            const snContribution = await deployContract([]);
+            for (const signer of [operator, contributor]) {
+                await seshToken.transfer(signer, requirement);
+                await seshToken.connect(signer).approve(await snContribution.getAddress(), requirement);
+            }
+            await snContribution.connect(operator).contributeFunds(requirement / 4n, beneficiaryData);
+            await snContribution.connect(contributor).contributeFunds(requirement / 4n, beneficiaryData);
+            await expect(snContribution.connect(contributor).contributeFunds(minContribution - 1n, beneficiaryData))
+                .to.be.revertedWithCustomError(snContribution, "ContributionBelowMinAmount");
+            await expect(snContribution.connect(contributor).contributeFunds(requirement / 2n - minContribution / 2n, beneficiaryData))
+                .to.be.revertedWithCustomError(snContribution, "RemainderBelowMinContribution");
+            await snContribution.connect(contributor).contributeFunds(requirement / 2n, beneficiaryData);
+            expect(await snContribution.status()).to.equal(SN_CONTRIB_Status_Finalized);
+        });
+
+        it("Refuses a zero minimum", async function () {
+            await expect(snContributionFactory.setMinContribution(0))
+                .to.be.revertedWithCustomError(snContributionFactory, "PositiveNumberRequirement");
+        });
+
+        it("Refuses reservations leaving less than the minimum to fill", async function () {
+            const [owner, operator, contributor] = await ethers.getSigners();
+            await expect(deployContract([{ addr: operator.address, amount: requirement / 4n },
+                                         { addr: contributor.address, amount: requirement * 3n / 4n - minContribution / 2n }]))
+                .to.be.revertedWithCustomError(await ethers.getContractFactory("ServiceNodeContribution"), "RemainderBelowMinContribution");
         });
     });
 });

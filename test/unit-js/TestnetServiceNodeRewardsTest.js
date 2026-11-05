@@ -1,5 +1,7 @@
 const { expect } = require("chai");
 const { ethers, upgrades } = require("hardhat");
+const { anyValue } = require("@nomicfoundation/hardhat-chai-matchers/withArgs");
+const { linkedRewardsFactory, LINKED_LIBRARIES } = require("./util");
 
 async function verifySeedData(contractSN, seedEntry) {
     expect(contractSN.blsPubkey[0]).to.equal(BigInt(seedEntry.blsPubkey.X));
@@ -35,7 +37,7 @@ describe("TestnetServiceNodeRewards Contract Tests", function () {
         // Get signers
         [owner, foundationPool] = await ethers.getSigners();
 
-        ServiceNodeRewardsMaster = await ethers.getContractFactory("TestnetServiceNodeRewards");
+        ServiceNodeRewardsMaster = await linkedRewardsFactory("TestnetServiceNodeRewards");
         serviceNodeRewards = await upgrades.deployProxy(ServiceNodeRewardsMaster,
             [ await mockERC20.getAddress(),    // token address
             await foundationPool.getAddress(), // foundation pool address
@@ -44,7 +46,7 @@ describe("TestnetServiceNodeRewards Contract Tests", function () {
             1,                                 // liquidator reward ratio
             1,                                 // pool share of liquidation ratio
             8                                  // recipient ratio
-            ]);
+            ], LINKED_LIBRARIES);
     });
 
     it("Seed and test the admin exit", async function () {
@@ -77,8 +79,12 @@ describe("TestnetServiceNodeRewards Contract Tests", function () {
         verifySeedData(await serviceNodeRewards.serviceNodes(1), seedData[0]);
         await serviceNodeRewards.connect(owner).start();
 
+        // After a token switch the exit still reports the deposit in oxend units
+        serviceNodeRewards = await upgrades.upgradeProxy(serviceNodeRewards, ServiceNodeRewardsMaster,
+            { ...LINKED_LIBRARIES, call: { fn: "initializeV2", args: [await mockERC20.getAddress(), 250_000_000n, 1n] } });
         await serviceNodeRewards.connect(owner).requestExitNodeBySNID([1])
-        await serviceNodeRewards.connect(owner).exitNodeBySNID([1])
+        await expect(serviceNodeRewards.connect(owner).exitNodeBySNID([1]))
+            .to.emit(serviceNodeRewards, "ServiceNodeExit").withArgs(1, owner.address, staking_req, anyValue);
         expect(await serviceNodeRewards.totalNodes()).to.equal(0);
     });
 });
