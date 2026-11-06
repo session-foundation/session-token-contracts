@@ -6730,6 +6730,19 @@ describe("ServiceNodeRewards Contract Tests", function () {
             await expect(rewards.setStakingRequirement(ratio + 1n)).to.be.revertedWithCustomError(rewards, "NotAMultipleOfUnitRatio");
         });
 
+        it("switches only inside an upgrade, and not to a zero ratio", async function () {
+            const Rewards = await linkedRewardsFactory("TestServiceNodeRewardsNoBLS");
+            const fresh = await upgrades.deployProxy(Rewards, [await mockERC20.getAddress(), await pool.getAddress(), staking_req, 10, 1, 1, 8], LINKED_LIBRARIES);
+            await expect(fresh.initializeV2(await token.getAddress(), ratio, 1n))
+                .to.be.revertedWithCustomError(fresh, "InvalidInitialization");
+            const proxyAdmin = new ethers.Contract(await upgrades.erc1967.getAdminAddress(await fresh.getAddress()),
+                                                   ["function upgradeAndCall(address, address, bytes) payable"], owner);
+            await expect(proxyAdmin.upgradeAndCall(await fresh.getAddress(),
+                                                   await upgrades.erc1967.getImplementationAddress(await fresh.getAddress()),
+                                                   fresh.interface.encodeFunctionData("initializeV2", [await token.getAddress(), 0, 1n])))
+                .to.be.revertedWithCustomError(fresh, "PositiveNumberRequirement");
+        });
+
         it("pays rewards in the new token", async function () {
             await rewards.updateRewardsBalance(contributor.address, 100n, noSig, []);
             const [rewarded] = await rewards.recipients(contributor.address);

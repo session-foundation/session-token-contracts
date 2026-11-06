@@ -3,6 +3,7 @@ pragma solidity ^0.8.26;
 
 import "./interfaces/IServiceNodeRewards.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import "@openzeppelin/contracts-upgradeable/access/Ownable2StepUpgradeable.sol";
 import "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 
@@ -60,9 +61,10 @@ contract RewardRatePool is Initializable, Ownable2StepUpgradeable {
 
     /**
      * @dev Switches the pool to the token the beneficiary uses and resets the payout totals.
-     * Run once through `ProxyAdmin.upgradeAndCall`.  The old token stays in the pool.
+     * Only runs inside `ProxyAdmin.upgradeAndCall`.  The old token stays in the pool.
      */
     function initializeV2() external reinitializer(2) {
+        if (msg.sender != ERC1967Utils.getAdmin()) revert InvalidInitialization();
         SESH = IServiceNodeRewards(beneficiary).designatedToken();
         totalPaidOut = 0;
         lastPaidOutTime = block.timestamp;

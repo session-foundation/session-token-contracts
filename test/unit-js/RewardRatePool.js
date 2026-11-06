@@ -127,6 +127,11 @@ describe("RewardRatePool Contract Tests", function () {
                                                            .withArgs(bigAtomicPrincipal);
     });
 
+    it("should switch tokens only inside an upgrade", async function () {
+        await expect(rewardRatePool.initializeV2())
+            .to.be.revertedWithCustomError(rewardRatePool, 'InvalidInitialization');
+    });
+
     it("should set the beneficiary only while it is unset", async function () {
         await expect(rewardRatePool.setBeneficiary(await mockERC20.getAddress()))
             .to.be.revertedWithCustomError(rewardRatePool, 'BeneficiaryAlreadySet');

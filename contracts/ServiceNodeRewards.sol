@@ -6,6 +6,7 @@ import "./interfaces/IRewardRatePool.sol";
 
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import "@openzeppelin/contracts-upgradeable/access/Ownable2StepUpgradeable.sol";
 import "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
 import "./libraries/Pairing.sol";
@@ -116,13 +117,17 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         __Pausable_init();
     }
 
-    /// @notice Switches the contract to a new token.  Run once through `ProxyAdmin.upgradeAndCall`,
+    /// @notice Switches the contract to a new token.  Only runs inside `ProxyAdmin.upgradeAndCall`,
     /// after the new token covering the old token balance x `ratio` has been sent in.
     ///
     /// @param newToken The token used for stakes and rewards from now on
     /// @param ratio The new token's atomic units per oxend atomic unit
     /// @param newClaimThreshold The claim threshold in the new token's atomic units
     function initializeV2(IERC20 newToken, uint256 ratio, uint256 newClaimThreshold) external reinitializer(2) {
+        if (msg.sender != ERC1967Utils.getAdmin())
+            revert InvalidInitialization();
+        if (ratio == 0)
+            revert PositiveNumberRequirement();
         designatedToken = newToken;
         unitRatio       = ratio;
         claimThreshold  = newClaimThreshold;
