@@ -61,7 +61,6 @@ interface IServiceNodeContribution {
     function SESH()                                  external view returns (IERC20);
     function stakingRewardsContract()                external view returns (IServiceNodeRewards);
     function stakingRequirement()                    external view returns (uint256);
-    function minContribution()                       external view returns (uint256);
 
     function blsPubkey()                             external view returns (uint256, uint256);
     function serviceNodeParams()                     external view returns (IServiceNodeRewards.ServiceNodeParams memory);
@@ -88,7 +87,6 @@ interface IServiceNodeContribution {
     error CalcMinContributionGivenBadContribArgs  (uint256 numContributors, uint256 maxNumContributors);
     /// @notice Contract is not in a state where it can accept contributions
     error ContributeFundsNotPossible              (Status status);
-    error ContributionAboveReservedAmount         (uint256 contributed, uint256 reserved);
     error ContributionBelowMinAmount              (uint256 contributed, uint256 min);
     error ContributionBelowReservedAmount         (uint256 contributed, uint256 reserved);
     error ContributionExceedsStakingRequirement   (uint256 totalContributed, uint256 totalReserved, uint256 stakingRequirement);
@@ -112,7 +110,6 @@ interface IServiceNodeContribution {
     error ReservedContributorHasZeroAddress            (uint256 index);
     error ReservedContributionBelowMinAmount           (uint256 index, uint256 contributed, uint256 min);
     error ReservedContributionExceedsStakingRequirement(uint256 index, uint256 contributed, uint256 remaining);
-    error RemainderBelowMinContribution                (uint256 remaining, uint256 minContribution);
 
     /// @notice The rewards contract max contributor value has changed and no
     /// longer matches this contract's max contributor value invalidating the

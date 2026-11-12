@@ -25,10 +25,10 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
 
     // Staking
     // solhint-disable-next-line var-name-mixedcase
-    IERC20                                        public immutable SESH;
+    IERC20                                        public immutable SESH; // The staked token
     IServiceNodeRewards                           public immutable stakingRewardsContract;
     uint256                                       public immutable stakingRequirement;
-    uint256                                       public immutable minContribution;
+    bool                                          public immutable inNewToken;
 
     // Service Node
     BN256G1.G1Point                               public blsPubkey;
@@ -98,8 +98,7 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
     /// funds the total required staking requirement of the contract.
     /// Finalisation being the registration of the node on
     /// `stakingRewardsContract`
-    /// @param _minContribution The smallest contribution, and the smallest amount
-    /// that may be left to fill.
+    /// @param _inNewToken Stake the rewards contract's `newToken` instead of SESH
     constructor(
         address _stakingRewardsContract,
         uint256 _maxContributors,
@@ -109,13 +108,14 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         IServiceNodeRewards.ReservedContributor[] memory reserved,
         address _operator,
         bool _manualFinalize,
-        uint256 _minContribution
+        bool _inNewToken
     ) nzAddr(_stakingRewardsContract) nzUint(_maxContributors) {
         stakingRewardsContract = IServiceNodeRewards(_stakingRewardsContract);
-        stakingRequirement     = stakingRewardsContract.stakingRequirement();
-        SESH                   = IERC20(stakingRewardsContract.designatedToken());
+        inNewToken             = _inNewToken;
+        stakingRequirement     = _currentRequirement();
+        SESH                   = _inNewToken ? stakingRewardsContract.newToken()
+                                             : IERC20(stakingRewardsContract.designatedToken());
         maxContributors        = _maxContributors;
-        minContribution        = _minContribution;
         operator               = _operator;
         address nilBeneficiary = address(0);
         _resetUpdateAndContribute(key, sig, params, reserved, _manualFinalize, nilBeneficiary, 0);
@@ -209,8 +209,6 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
             // NOTE: Check contribution meets min requirements and running sum
             // doesn't exceed a full stake
             uint256 minContrib     = calcMinimumContribution(remaining, i, maxContributors);
-            if (minContrib < minContribution)
-                minContrib = minContribution;
             uint256 contribAmount  = reserved[i].amount;
 
             if (contribAmount < minContrib)
@@ -228,7 +226,6 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
 
             unchecked { i += 1; }
         }
-        checkRemainder(remaining);
 
         emit UpdateReservedContributors(reserved);
     }
@@ -280,8 +277,9 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         if (maxContributors != stakingRewardsContract.maxContributors())
             revert RewardsContractMaxContributorsChanged(maxContributors, stakingRewardsContract.maxContributors());
 
-        if (stakingRequirement != stakingRewardsContract.stakingRequirement())
-            revert RewardsContractMaxContributorsChanged(stakingRequirement, stakingRewardsContract.stakingRequirement());
+        uint256 currentRequirement = _currentRequirement();
+        if (stakingRequirement != currentRequirement)
+            revert RewardsContractMaxContributorsChanged(stakingRequirement, currentRequirement);
 
         // NOTE: Handle operator contribution, initially the operator must contribute to open the
         // contract up to public/reserved contributions.
@@ -293,16 +291,11 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         }
 
         // NOTE: Verify the contribution
-        if (amount < minContribution)
-            revert ContributionBelowMinAmount(amount, minContribution);
         ReservedContribution storage reserved = reservedContributions[caller];
         if (reserved.amount > 0 && !reserved.received) {
-            // NOTE: Check amount is the reserved amount.  More would let a withdrawal leave less
-            // than `minContribution` to fill; a top-up can follow instead.
+            // NOTE: Check amount is sufficient
             if (amount < reserved.amount)
                 revert ContributionBelowReservedAmount(amount, reserved.amount);
-            if (amount > reserved.amount)
-                revert ContributionAboveReservedAmount(amount, reserved.amount);
 
             // NOTE: Mark their contribution as having been received
             reserved.received = true;
@@ -333,7 +326,6 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         uint256 currReservedContribution = totalReservedContribution();
         if ((currTotalContribution + currReservedContribution) > stakingRequirement)
             revert ContributionExceedsStakingRequirement(currTotalContribution, currReservedContribution, stakingRequirement);
-        checkRemainder(stakingRequirement - currTotalContribution - currReservedContribution);
 
         if (_contributorAddresses.length > maxContributors)
             revert MaxContributorsExceeded(maxContributors);
@@ -376,7 +368,15 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
 
         // NOTE: Transfer tokens and register the node on the `stakingRewardsContract`
         SESH.approve(address(stakingRewardsContract), stakingRequirement);
-        stakingRewardsContract.addBLSPublicKey(blsPubkey, _blsSignature, _serviceNodeParams, contributors);
+        if (inNewToken)
+            stakingRewardsContract.addBLSPublicKeyNewToken(blsPubkey, _blsSignature, _serviceNodeParams, contributors);
+        else
+            stakingRewardsContract.addBLSPublicKey(blsPubkey, _blsSignature, _serviceNodeParams, contributors);
+    }
+
+    function _currentRequirement() private view returns (uint256) {
+        return inNewToken ? stakingRewardsContract.newTokenStakingRequirement()
+                          : stakingRewardsContract.stakingRequirement();
     }
 
     function reset() external onlyOperator { _reset(); }
@@ -579,16 +579,7 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
             _contributorAddresses.length + reservedContributorThatHaveNotContributedYetCount,
             maxContributors
         );
-        if (result < minContribution)
-            result = minContribution;
         return result;
-    }
-
-    /// @dev Reverts if `remaining`, what is left to fill outside the reservations, is
-    /// between 0 and `minContribution`, as nobody could fill it.
-    function checkRemainder(uint256 remaining) private view {
-        if (remaining != 0 && remaining < minContribution)
-            revert RemainderBelowMinContribution(remaining, minContribution);
     }
 
     function calcMinimumContribution(

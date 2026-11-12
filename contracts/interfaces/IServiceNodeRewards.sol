@@ -3,6 +3,7 @@ pragma solidity ^0.8.26;
 
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "../libraries/BN256G1.sol";
+import "./IRewardRatePool.sol";
 
 interface IServiceNodeRewards {
     struct Staker {
@@ -73,7 +74,7 @@ interface IServiceNodeRewards {
     function aggregatePubkey() external view returns (BN256G1.G1Point memory);
     function blsNonSignerThreshold() external view returns (uint256);
     function designatedToken() external view returns (IERC20);
-    function foundationPool() external view returns (IERC20);
+    function foundationPool() external view returns (IRewardRatePool);
     function isStarted() external view returns (bool);
     function liquidateTag() external view returns (bytes32);
     function liquidatorRewardRatio() external view returns (uint256);
@@ -89,7 +90,8 @@ interface IServiceNodeRewards {
     function serviceNodeIDs(bytes memory) external view returns (uint64);
     function allServiceNodeIDs() external view returns (uint64[] memory ids, BN256G1.G1Point[] memory pubkeys);
     function stakingRequirement() external view returns (uint256);
-    function unitRatio() external view returns (uint256);
+    function newToken() external view returns (IERC20);
+    function newTokenStakingRequirement() external view returns (uint256);
     function totalNodes() external view returns (uint256);
 
     // Function Signatures
@@ -105,6 +107,12 @@ interface IServiceNodeRewards {
     function claimRewards(uint256 amount) external;
 
     function addBLSPublicKey(
+        BN256G1.G1Point memory blsPubkey,
+        BLSSignatureParams memory blsSignature,
+        ServiceNodeParams memory serviceNodeParams,
+        Contributor[] memory contributors
+    ) external;
+    function addBLSPublicKeyNewToken(
         BN256G1.G1Point memory blsPubkey,
         BLSSignatureParams memory blsSignature,
         ServiceNodeParams memory serviceNodeParams,

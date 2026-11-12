@@ -8,10 +8,11 @@ async function main() {
     console.log("Aggregate Pubkey:                   " + aggregate_pubkey[0].toString(16) + " " + aggregate_pubkey[1].toString(16));
     console.log("BLS Non Signer Threshold Max:       " + await sn_rewards.blsNonSignerThresholdMax());
     console.log("BLS Non Signer Threshold:           " + await sn_rewards.blsNonSignerThreshold());
-    console.log("Claim Threshold:                    " + await sn_rewards.claimThreshold());
+    const claim_limit = await sn_rewards.claimLimits(await sn_rewards.designatedToken());
+    console.log("Claim Threshold:                    " + claim_limit.limit);
     console.log("Claim Cycle:                        " + await sn_rewards.claimCycle());
-    console.log("Current Claim Total:                " + await sn_rewards.currentClaimTotal());
-    console.log("Current Claim Cycle:                " + await sn_rewards.currentClaimCycle());
+    console.log("Current Claim Total:                " + claim_limit.claimed);
+    console.log("Current Claim Cycle:                " + claim_limit.cycle);
     console.log("Last Height Pubkey Aggregated:      " + await sn_rewards.lastHeightPubkeyWasAggregated());
     console.log("Liquidator Reward Ratio:            " + await sn_rewards.liquidatorRewardRatio());
     console.log("Max Contributors:                   " + await sn_rewards.maxContributors());

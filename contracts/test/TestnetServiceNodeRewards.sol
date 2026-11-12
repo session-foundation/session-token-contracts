@@ -8,10 +8,10 @@ contract TestnetServiceNodeRewards is ServiceNodeRewards {
     function requestExitNodeBySNID(uint64[] calldata ids) external onlyOwner {
         uint256 idsLength = ids.length;
         for (uint256 i = 0; i < idsLength; ) {
-            uint64 serviceNodeID                        = ids[i];
-            IServiceNodeRewards.ServiceNode memory node = this.serviceNodes(serviceNodeID);
-            require(node.operator != address(0));
-            _initiateExitBLSPublicKey(serviceNodeID, node.operator);
+            uint64 serviceNodeID = ids[i];
+            address operator     = _serviceNodes[serviceNodeID].operator;
+            require(operator != address(0));
+            _initiateExitBLSPublicKey(serviceNodeID, operator);
             unchecked { i += 1; }
         }
     }
@@ -19,10 +19,9 @@ contract TestnetServiceNodeRewards is ServiceNodeRewards {
     function exitNodeBySNID(uint64[] calldata ids) external onlyOwner {
         uint256 idsLength = ids.length;
         for (uint256 i = 0; i < idsLength; ) {
-            uint64 serviceNodeID                        = ids[i];
-            IServiceNodeRewards.ServiceNode memory node = this.serviceNodes(serviceNodeID);
-            require(node.operator != address(0));
-            _exitBLSPublicKey(serviceNodeID, _toOxenExact(node.deposit));
+            uint64 serviceNodeID = ids[i];
+            require(_serviceNodes[serviceNodeID].operator != address(0));
+            _exitBLSPublicKey(serviceNodeID, _serviceNodes[serviceNodeID].deposit);
             unchecked { i += 1; }
         }
     }

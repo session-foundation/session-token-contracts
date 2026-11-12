@@ -15,9 +15,9 @@ library ServiceNodeContributionDeployer {
                     IServiceNodeRewards.ReservedContributor[] calldata reserved,
                     address operator,
                     bool manualFinalize,
-                    uint256 minContribution
+                    bool inNewToken
     ) external returns (ServiceNodeContribution) {
         return new ServiceNodeContribution(stakingRewardsContract, maxContributors, key, sig, params,
-                                           reserved, operator, manualFinalize, minContribution);
+                                           reserved, operator, manualFinalize, inNewToken);
     }
 }

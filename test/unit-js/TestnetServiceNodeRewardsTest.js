@@ -1,7 +1,6 @@
 const { expect } = require("chai");
 const { ethers, upgrades } = require("hardhat");
-const { anyValue } = require("@nomicfoundation/hardhat-chai-matchers/withArgs");
-const { linkedRewardsFactory, LINKED_LIBRARIES } = require("./util");
+const { linkedFactory, LINKED_LIBRARIES } = require("../../scripts/linking");
 
 async function verifySeedData(contractSN, seedEntry) {
     expect(contractSN.blsPubkey[0]).to.equal(BigInt(seedEntry.blsPubkey.X));
@@ -37,7 +36,7 @@ describe("TestnetServiceNodeRewards Contract Tests", function () {
         // Get signers
         [owner, foundationPool] = await ethers.getSigners();
 
-        ServiceNodeRewardsMaster = await linkedRewardsFactory("TestnetServiceNodeRewards");
+        ServiceNodeRewardsMaster = await linkedFactory("TestnetServiceNodeRewards");
         serviceNodeRewards = await upgrades.deployProxy(ServiceNodeRewardsMaster,
             [ await mockERC20.getAddress(),    // token address
             await foundationPool.getAddress(), // foundation pool address
@@ -79,12 +78,8 @@ describe("TestnetServiceNodeRewards Contract Tests", function () {
         verifySeedData(await serviceNodeRewards.serviceNodes(1), seedData[0]);
         await serviceNodeRewards.connect(owner).start();
 
-        // After a token switch the exit still reports the deposit in oxend units
-        serviceNodeRewards = await upgrades.upgradeProxy(serviceNodeRewards, ServiceNodeRewardsMaster,
-            { ...LINKED_LIBRARIES, call: { fn: "initializeV2", args: [await mockERC20.getAddress(), 250_000_000n, 1n] } });
         await serviceNodeRewards.connect(owner).requestExitNodeBySNID([1])
-        await expect(serviceNodeRewards.connect(owner).exitNodeBySNID([1]))
-            .to.emit(serviceNodeRewards, "ServiceNodeExit").withArgs(1, owner.address, staking_req, anyValue);
+        await serviceNodeRewards.connect(owner).exitNodeBySNID([1])
         expect(await serviceNodeRewards.totalNodes()).to.equal(0);
     });
 });

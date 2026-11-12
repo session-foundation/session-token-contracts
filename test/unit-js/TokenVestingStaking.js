@@ -1,7 +1,8 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
-const {getContractEvent, linkedContributionFactory, LINKED_LIBRARIES} = require("./util");
+const {getContractEvent} = require("./util");
+const { linkedFactory, LINKED_LIBRARIES } = require("../../scripts/linking");
 
 const STAKING_TEST_AMNT = 15000000000000
 const TEST_AMNT = 50000000000000
@@ -70,7 +71,7 @@ describe("TokenVestingStaking Contract Tests", function () {
         mockServiceNodeRewards = await MockServiceNodeRewards.deploy(mockERC20, STAKING_TEST_AMNT);
 
         // Deploy ServiceNodeContributionFactory
-        ServiceNodeContributionFactory = await linkedContributionFactory();
+        ServiceNodeContributionFactory = await linkedFactory("ServiceNodeContributionFactory");
         snContribFactory               = await upgrades.deployProxy(ServiceNodeContributionFactory,
                                                                     [await mockServiceNodeRewards.getAddress()], LINKED_LIBRARIES);
 

@@ -6,6 +6,7 @@
 // global scope, and execute the script.
 const hre = require("hardhat");
 const chalk = require('chalk')
+const { linkedFactory, LINKED_LIBRARIES } = require('./linking');
 
 async function deployTestnetContracts(tokenName, tokenSymbol, args = {}, verify = true, local_devnet = false) {
     args.TOKEN_NAME   = tokenName;
@@ -37,7 +38,6 @@ async function deployContracts(args = {}, verify = true) {
     const SUPPLY = args.SUPPLY || 240_000_000n * SESH_UNIT;
     const POOL_INITIAL = args.POOL_INITIAL || 40_000_000n * SESH_UNIT;
     const STAKING_REQ = args.STAKING_REQ || 20_000n * SESH_UNIT;
-    const MIN_CONTRIBUTION = args.MIN_CONTRIBUTION || SESH_UNIT;
     const TOKEN_ADDRESS  = args.TOKEN_ADDRESS  || "";
     const local_devnet = args.local_devnet || false;
     const mainnet = args.mainnet || false;
@@ -75,9 +75,7 @@ async function deployContracts(args = {}, verify = true) {
     } else {
         serviceNodeRewardsDeployContract = local_devnet ? "LocalDevnetServiceNodeRewards" : "TestnetServiceNodeRewards";
     }
-    const bn256g2 = await (await ethers.getContractFactory("BN256G2", helperDeployer)).deploy();
-    ServiceNodeRewardsMaster = await ethers.getContractFactory(serviceNodeRewardsDeployContract,
-                                                               { libraries: { BN256G2: await bn256g2.getAddress() } });
+    ServiceNodeRewardsMaster = await linkedFactory(serviceNodeRewardsDeployContract, helperDeployer);
 
     serviceNodeRewards = await upgrades.deployProxy(ServiceNodeRewardsMaster,[
         await tokenContract.getAddress(),  // token address
@@ -87,19 +85,16 @@ async function deployContracts(args = {}, verify = true) {
         3,                                 // liquidator reward ratio
         17,                                // pool share of liquidation ratio
         9980                               // recipient ratio
-    ], { unsafeAllowLinkedLibraries: true });
+    ], LINKED_LIBRARIES);
     await serviceNodeRewards.waitForDeployment();
 
-    const contributionDeployer = await (await ethers.getContractFactory("ServiceNodeContributionDeployer", helperDeployer)).deploy();
-    snContributionContractFactory = await ethers.getContractFactory("ServiceNodeContributionFactory",
-                                                                    { libraries: { ServiceNodeContributionDeployer: await contributionDeployer.getAddress() } });
+    snContributionContractFactory = await linkedFactory("ServiceNodeContributionFactory", helperDeployer);
     snContributionFactory         = await upgrades.deployProxy(snContributionContractFactory,
                                                                [await serviceNodeRewards.getAddress()],
-                                                               { unsafeAllowLinkedLibraries: true });
+                                                               LINKED_LIBRARIES);
     await snContributionFactory.waitForDeployment();
-    await (await snContributionFactory.setMinContribution(MIN_CONTRIBUTION)).wait();
 
-    rewardRatePool.setBeneficiary(serviceNodeRewards);
+    await (await rewardRatePool.setBeneficiary(serviceNodeRewards)).wait();
 
     console.log(
         '  ',

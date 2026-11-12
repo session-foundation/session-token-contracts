@@ -668,7 +668,8 @@ TEST_CASE( "Rewards Contract", "[ethereum]" ) {
         uint64_t amount = erc20_contract.balanceOf(recipientAddress);
         REQUIRE(amount == 0);
 
-        tx = rewards_contract.claimRewards();
+        // NOTE: claimRewards() pays up to the limit, so claim the exact amount to hit it
+        tx = rewards_contract.claimRewards(recipientAmount);
         REQUIRE_THROWS(signer.sendTransaction(tx, secondseckey));
 
         verifyEVMServiceNodesAgainstCPPState(snl);
@@ -764,7 +765,8 @@ TEST_CASE( "Rewards Contract", "[ethereum]" ) {
         tx = rewards_contract.updateRewardsBalance(recipientAddress, secondRecipientAmount, secondSig, non_signers);
         hash = signer.sendTransaction(tx, secondseckey);
 
-        tx = rewards_contract.claimRewards();
+        // NOTE: claimRewards() pays up to the limit, so claim the exact amount to hit it
+        tx = rewards_contract.claimRewards(secondRecipientAmount - recipientAmount);
         REQUIRE_THROWS(signer.sendTransaction(tx, secondseckey));
 
         verifyEVMServiceNodesAgainstCPPState(snl);

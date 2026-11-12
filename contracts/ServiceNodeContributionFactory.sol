@@ -17,14 +17,8 @@ contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeabl
     /// factory
     mapping(address => bool) public deployedContracts;
 
-    /// The minimum contribution of contribution contracts deployed from now on
-    uint256 public minContribution;
-
     // Events
     event NewServiceNodeContributionContract(address indexed contributorContract, uint256 serviceNodePubkey, address operator);
-
-    // Errors
-    error PositiveNumberRequirement();
 
     function initialize(address _stakingRewardsContract) public initializer {
         stakingRewardsContract = IServiceNodeRewards(_stakingRewardsContract);
@@ -40,6 +34,26 @@ contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeabl
                     IServiceNodeRewards.ReservedContributor[] calldata reserved,
                     bool manualFinalize
     ) external whenNotPaused returns (address result) {
+        return _deploy(key, sig, params, reserved, manualFinalize, false);
+    }
+
+    /// @notice As `deploy`, for a node staked in the rewards contract's `newToken`.
+    function deployNewToken(BN256G1.G1Point calldata key,
+                            IServiceNodeRewards.BLSSignatureParams calldata sig,
+                            IServiceNodeRewards.ServiceNodeParams calldata params,
+                            IServiceNodeRewards.ReservedContributor[] calldata reserved,
+                            bool manualFinalize
+    ) external whenNotPaused returns (address result) {
+        return _deploy(key, sig, params, reserved, manualFinalize, true);
+    }
+
+    function _deploy(BN256G1.G1Point calldata key,
+                     IServiceNodeRewards.BLSSignatureParams calldata sig,
+                     IServiceNodeRewards.ServiceNodeParams calldata params,
+                     IServiceNodeRewards.ReservedContributor[] calldata reserved,
+                     bool manualFinalize,
+                     bool inNewToken
+    ) private returns (address result) {
         result = address(ServiceNodeContributionDeployer.deploy(
             address(stakingRewardsContract),
             stakingRewardsContract.maxContributors(),
@@ -49,18 +63,11 @@ contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeabl
             reserved,
             msg.sender,
             manualFinalize,
-            minContribution
+            inNewToken
         ));
         deployedContracts[result] = true;
         emit NewServiceNodeContributionContract(result, params.serviceNodePubkey, msg.sender);
         return result;
-    }
-
-    /// @notice Set the minimum contribution, only callable by owner
-    function setMinContribution(uint256 newMinContribution) public onlyOwner {
-        if (newMinContribution == 0)
-            revert PositiveNumberRequirement();
-        minContribution = newMinContribution;
     }
 
     /// @notice Pause to prevent new multi-contrib contracts being deployed

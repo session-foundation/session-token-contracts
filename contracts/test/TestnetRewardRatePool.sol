@@ -7,7 +7,7 @@ contract TestnetRewardRatePool is RewardRatePool {
     using SafeERC20 for IERC20;
     // Function to set the lastPaidOutTime (onlyOwner)
     function setLastPaidOutTime(uint256 _lastPaidOutTime) external onlyOwner {
-        lastPaidOutTime = _lastPaidOutTime;
+        currencyInfo[SESH].lastPaidOutTime = _lastPaidOutTime;
     }
 
     event SESHWithdrawn(uint256 amount);
