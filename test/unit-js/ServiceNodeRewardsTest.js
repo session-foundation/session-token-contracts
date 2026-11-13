@@ -6798,19 +6798,68 @@ describe("ServiceNodeRewards Contract Tests", function () {
             await expect(rewards.connect(contributor).claimTokenRewards(await token.getAddress())).not.to.emit(pool, "FundsReleased");
         });
 
-        it("pays a SESH node's liquidation in the new token, from funds not backing stakes", async function () {
-            // A new token stake, and less free new token than the penalty's newReq / 5
-            await token.approve(await rewards.getAddress(), newReq);
-            await rewards.addBLSPublicKeyNewToken(blsPubkey2, noSig, snParams(2), []);
-            await token.transfer(await rewards.getAddress(), newReq / 20n);
+        // Takes 4 SESH for 1 new token
+        const deploySwap = async () => (await ethers.getContractFactory("MockTokenSwap"))
+            .deploy(await mockERC20.getAddress(), await token.getAddress(), 10n ** 9n, 4n);
+        const liquidateNode1 = async () => rewards.connect(contributor)
+            .liquidateBLSPublicKeyWithSignature(blsPubkey, await time.latest(), noSig, []);
+
+        it("swaps a SESH node's liquidation penalty into the new token", async function () {
+            // A requirement off the 4:1, so the SESH slashed follows the swap's rate, not the SESH requirement
+            await rewards.setNewTokenStakingRequirement(newReq * 2n);
+            const penalty = newReq * 2n * 2n / 10n;
+            const slashed = penalty * 4n / 10n ** 9n;
+            const swap = await deploySwap();
+            await token.transfer(await rewards.getAddress(), 1000n);
             await time.increase(3 * 3600);
-            await expect(rewards.connect(contributor).liquidateBLSPublicKeyWithSignature(blsPubkey, await time.latest(), noSig, []))
-                .to.emit(rewards, "ServiceNodeExit").withArgs(1, contributor.address, staking_req * 8n / 10n, anyValue);
-            expect(await token.balanceOf(contributor.address)).to.equal(newReq / 20n);
-            expect(await token.balanceOf(await pool.getAddress())).to.equal(0n);
-            expect(await token.balanceOf(await rewards.getAddress())).to.equal(newReq);
-            expect(await mockERC20.balanceOf(await rewards.getAddress())).to.equal(staking_req);
+
+            // No swap, or a swap that can't pay: the liquidation reverts
+            await expect(liquidateNode1()).to.be.reverted;
+            await expect(rewards.connect(contributor).setSeshSwap(swap))
+                .to.be.revertedWithCustomError(rewards, "OwnableUnauthorizedAccount");
+            await expect(rewards.setSeshSwap(swap)).to.emit(rewards, "SeshSwapUpdated");
+            await expect(liquidateNode1()).to.be.reverted;
+
+            await token.transfer(await swap.getAddress(), penalty);
+            await expect(liquidateNode1())
+                .to.emit(rewards, "ServiceNodeExit").withArgs(1, contributor.address, staking_req - slashed, anyValue);
+            expect(await token.balanceOf(contributor.address)).to.equal(penalty / 2n);
+            expect(await token.balanceOf(await pool.getAddress())).to.equal(penalty / 2n);
+            expect(await mockERC20.balanceOf(await swap.getAddress())).to.equal(slashed);
+            expect(await mockERC20.balanceOf(await rewards.getAddress())).to.equal(staking_req - slashed);
+            expect(await token.balanceOf(await rewards.getAddress())).to.equal(1000n);
             expect(await rewards.totalStaked(await mockERC20.getAddress())).to.equal(0n);
+        });
+
+        it("never pays a SESH node's liquidation from its own funds when the swap pays another token", async function () {
+            const other = await MockERC20.deploy("Other", "OTHER", newReq * 100n);
+            const swap = await (await ethers.getContractFactory("MockTokenSwap"))
+                .deploy(await mockERC20.getAddress(), await other.getAddress(), 10n ** 9n, 4n);
+            await other.transfer(await swap.getAddress(), newReq);
+            await rewards.setSeshSwap(swap);
+            await token.transfer(await rewards.getAddress(), newReq);
+            await time.increase(3 * 3600);
+            await expect(liquidateNode1()).to.be.reverted;
+
+            // Capped, the shares are split from nothing
+            await rewards.setNewTokenStakingRequirement(newReq * 10n);
+            await expect(liquidateNode1())
+                .to.emit(rewards, "ServiceNodeExit").withArgs(1, contributor.address, 0, anyValue);
+            expect(await token.balanceOf(contributor.address)).to.equal(0n);
+            expect(await token.balanceOf(await rewards.getAddress())).to.equal(newReq);
+        });
+
+        it("caps a SESH node's swapped penalty at the operator's stake", async function () {
+            // A 10x requirement makes the SESH for the penalty (2 of 10 parts of it) exceed node 1's whole stake
+            await rewards.setNewTokenStakingRequirement(newReq * 10n);
+            const swap = await deploySwap();
+            await rewards.setSeshSwap(swap);
+            await token.transfer(await swap.getAddress(), newReq);
+            await time.increase(3 * 3600);
+            await expect(liquidateNode1())
+                .to.emit(rewards, "ServiceNodeExit").withArgs(1, contributor.address, 0, anyValue);
+            expect(await token.balanceOf(contributor.address)).to.equal(newReq / 2n);
+            expect(await token.balanceOf(await pool.getAddress())).to.equal(newReq / 2n);
         });
 
         it("caps the liquidation penalty at the operator's stake", async function () {

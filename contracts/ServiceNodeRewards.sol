@@ -3,6 +3,7 @@ pragma solidity ^0.8.26;
 
 import "./interfaces/IServiceNodeRewards.sol";
 import "./interfaces/IRewardRatePool.sol";
+import "./interfaces/ITokenSwap.sol";
 
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
@@ -234,6 +235,9 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     }
     mapping(uint256 ed25519Pubkey => Grandfathered) public grandfathered;
 
+    // Turns a legacy SESH node's liquidation penalty into `newToken`
+    ITokenSwap public seshSwap;
+
     // EVENTS
     event NewSeededServiceNode(uint64 indexed serviceNodeID, BN256G1.G1Point blsPubkey, uint256 ed25519Pubkey);
     event NewServiceNodeV2(
@@ -269,6 +273,7 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     event NewTokenStakingRequirementUpdated(uint256 newRequirement);
     event SignatureExpiryUpdated(uint256 newExpiry);
     event GrandfatherWindowUpdated(uint256 newWindow);
+    event SeshSwapUpdated(ITokenSwap swap);
 
     // ERRORS
     error BLSPubkeyAlreadyExists(uint64 serviceNodeID);
@@ -406,7 +411,11 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     }
 
     function _validateSignedMessage(bytes memory message, BLSSignatureParams calldata blsSignature, uint64[] memory ids) private {
-        validateSignatureOrRevert(ids, blsSignature, BN256G2.hashToG2(message, hashToG2Tag));
+        validateSignatureOrRevert(ids, blsSignature, _hashToG2(message));
+    }
+
+    function _hashToG2(bytes memory message) private view returns (BN256G2.G2Point memory) {
+        return BN256G2.hashToG2(message, hashToG2Tag);
     }
 
     /// @dev Raises a recipient's lifetime `token` rewards to `balance`, which can't be lower than
@@ -669,7 +678,7 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
             caller,
             serviceNodePubkey
         );
-        BN256G2.G2Point memory Hm = BN256G2.hashToG2(encodedMessage, hashToG2Tag);
+        BN256G2.G2Point memory Hm = _hashToG2(encodedMessage);
 
         BN256G2.G2Point memory signature = BN256G2.G2Point(
             [blsSignature.sigs1, blsSignature.sigs0],
@@ -852,12 +861,7 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         if (block.timestamp < node.addedTimestamp + minimumExitAge())
             revert ExitTooEarly(serviceNodeID, node.addedTimestamp, block.timestamp);
 
-        // NOTE: Validate signature
-        {
-            bytes memory encodedMessage = abi.encodePacked(signatureTag, blsPubkey.X, blsPubkey.Y, timestamp);
-            BN256G2.G2Point memory Hm = BN256G2.hashToG2(encodedMessage, hashToG2Tag);
-            validateSignatureOrRevert(ids, blsSignature, Hm);
-        }
+        _validateSignedMessage(abi.encodePacked(signatureTag, blsPubkey.X, blsPubkey.Y, timestamp), blsSignature, ids);
     }
 
     /// @notice Exits a service node by liquidating their node from the
@@ -888,25 +892,34 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
 
         emit ServiceNodeLiquidated(serviceNodeID, msg.sender, node.blsPubkey);
         bool inNewToken = stakedInNewToken[serviceNodeID];
-        (IERC20 token, uint256 requirement) = _lane(inNewToken);
+        bool legacy     = _isLegacy(inNewToken);
+        // NOTE: Once `newToken` is set every penalty is `newToken`'s.  A legacy SESH node is slashed the
+        // SESH that `seshSwap` turns into it (at the rate it previews for 1e36, rounded up), and that SESH
+        // is swapped before paying out.
+        (IERC20 token, uint256 requirement) = _lane(inNewToken || legacy);
         (uint256 liquidatorAmount, uint256 poolAmount) = _penalty(requirement);
+        uint256 slashed = liquidatorAmount + poolAmount;
+        if (legacy)
+            slashed = Math.ceilDiv(slashed * 1e36, seshSwap.previewRedeem(1e36));
         uint256 operatorStake = node.contributors[0].stakedAmount;
-        if (liquidatorAmount + poolAmount > operatorStake) {
-            liquidatorAmount = (operatorStake * liquidatorRewardRatio) / (liquidatorRewardRatio + poolShareOfLiquidationRatio);
-            poolAmount = operatorStake - liquidatorAmount;
-        }
+        bool capped = slashed > operatorStake;
+        if (capped)
+            slashed = operatorStake;
 
-        _exitBLSPublicKey(serviceNodeID, node.deposit - liquidatorAmount - poolAmount);
+        _exitBLSPublicKey(serviceNodeID, node.deposit - slashed);
 
-        // NOTE: SESH is never converted: a legacy SESH node's penalty stays here, and the proceeds are
-        // the same penalty in `newToken`, paid from the funds not backing stakes
-        if (_isLegacy(inNewToken)) {
-            (token, requirement) = _lane(true);
-            (liquidatorAmount, poolAmount) = _penalty(requirement);
-            uint256 funds = _freeBalance(token);
-            if (liquidatorAmount > funds) liquidatorAmount = funds;
-            if (poolAmount > funds - liquidatorAmount) poolAmount = funds - liquidatorAmount;
+        uint256 proceeds = slashed;
+        if (legacy && slashed > 0) {
+            // NOTE: Pays out only the rise in the free `newToken` balance, never other funds, so a swap
+            // paying another token adds nothing to pay out
+            uint256 held = _freeBalance(token);
+            SafeERC20.forceApprove(designatedToken, address(seshSwap), slashed);
+            seshSwap.redeemTo(slashed, address(this));
+            proceeds = _freeBalance(token) - held;
         }
+        if (capped)
+            liquidatorAmount = (proceeds * liquidatorRewardRatio) / (liquidatorRewardRatio + poolShareOfLiquidationRatio);
+        poolAmount = proceeds - liquidatorAmount;
 
         if (liquidatorAmount > 0) SafeERC20.safeTransfer(token, msg.sender, liquidatorAmount);
         if (poolAmount > 0) {
@@ -1176,6 +1189,13 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     function setGrandfatherWindow(uint256 newWindow) public onlyOwner {
         grandfatherWindow = newWindow;
         emit GrandfatherWindowUpdated(newWindow);
+    }
+
+    /// @notice Set the swap that turns a legacy SESH node's liquidation penalty into `newToken`, only
+    /// callable by owner.  Until it is set, liquidating a legacy SESH node reverts.
+    function setSeshSwap(ITokenSwap swap) external onlyOwner {
+        seshSwap = swap;
+        emit SeshSwapUpdated(swap);
     }
 
     /// @notice Records grandfathered nodes that left, or re-staked, after `grandfatherCutoff` but
