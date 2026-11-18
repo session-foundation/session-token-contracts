@@ -92,6 +92,7 @@ interface IServiceNodeRewards {
     function stakingRequirement() external view returns (uint256);
     function newToken() external view returns (IERC20);
     function newTokenStakingRequirement() external view returns (uint256);
+    function grandfathered(uint256 ed25519Pubkey) external view returns (address beneficiary, uint64 expiry);
     function totalNodes() external view returns (uint256);
 
     // Function Signatures
