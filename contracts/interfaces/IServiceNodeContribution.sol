@@ -51,6 +51,10 @@ interface IServiceNodeContribution {
     event UpdatePubkeys                 (BN256G1.G1Point newBLSPubkey, uint256 newEd25519Pubkey);
     event UpdateReservedContributors    (IServiceNodeRewards.ReservedContributor[] newReservedContributors);
     event Reset                         ();
+    /// @notice Finalizing refunded every contributor instead, because the rewards contract won't
+    /// register the node (see `NotGrandfathered`). `Reset` follows: this tells the refund apart
+    /// from an operator's reset.
+    event RefundedNotGrandfathered      (uint256 ed25519Pubkey);
 
     //////////////////////////////////////////////////////////////
     //                                                          //

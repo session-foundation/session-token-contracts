@@ -366,6 +366,7 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         // NOTE: Refund everyone instead if the rewards contract won't register the
         // node, for example because its window ran out while the contract filled
         if (_unregistrable()) {
+            emit RefundedNotGrandfathered(_serviceNodeParams.serviceNodePubkey);
             _reset();
             return;
         }

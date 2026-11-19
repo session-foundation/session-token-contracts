@@ -6964,8 +6964,9 @@ describe("ServiceNodeRewards Contract Tests", function () {
                 await exitNode1();
                 const jar = await deployJar(owner);
                 await contribute(jar, owner, quarter);
-                await expect(contribute(jar, contributor, staking_req - quarter))
-                    .to.emit(rewards, "NewServiceNodeV2");
+                const fill = await contribute(jar, contributor, staking_req - quarter);
+                await expect(fill).to.emit(rewards, "NewServiceNodeV2");
+                await expect(fill).not.to.emit(jar, "RefundedNotGrandfathered");
                 expect(await jar.status()).to.equal(3n); // Finalized
                 const [, expiry] = await rewards.grandfathered(1);
                 expect(expiry).to.equal(2n ** 64n - 1n);
@@ -6997,6 +6998,7 @@ describe("ServiceNodeRewards Contract Tests", function () {
                 await contribute(jar, contributor, quarter);
                 const nodes = await rewards.totalNodes();
                 const fill = await contribute(jar, other, staking_req - 2n * quarter);
+                await expect(fill).to.emit(jar, "RefundedNotGrandfathered").withArgs(1);
                 await expect(fill).to.emit(jar, "Reset");
                 await expect(fill).not.to.emit(jar, "Finalized");
                 await expect(fill).not.to.emit(rewards, "NewServiceNodeV2");
@@ -7014,7 +7016,9 @@ describe("ServiceNodeRewards Contract Tests", function () {
                 expect(await jar.status()).to.equal(2n); // WaitForFinalized
                 await time.increase(22 * day);
                 const contributed = await mockERC20.balanceOf(contributor.address);
-                await expect(jar.connect(owner).finalize()).to.emit(jar, "Reset");
+                const finalize = await jar.connect(owner).finalize();
+                await expect(finalize).to.emit(jar, "RefundedNotGrandfathered").withArgs(1);
+                await expect(finalize).to.emit(jar, "Reset");
                 expect(await mockERC20.balanceOf(contributor.address)).to.equal(contributed + staking_req - quarter);
                 expect(await mockERC20.balanceOf(await jar.getAddress())).to.equal(0n);
             });
@@ -7032,7 +7036,9 @@ describe("ServiceNodeRewards Contract Tests", function () {
 
                 await upgrades.upgradeProxy(fresh, Rewards, { ...LINKED_LIBRARIES, call: { fn: "initializeV2",
                     args: [await token.getAddress(), newReq, newReq * 10n, await time.latest()] } });
-                await expect(contribute(jar, contributor, staking_req - quarter)).to.emit(jar, "Reset");
+                const fill = await contribute(jar, contributor, staking_req - quarter);
+                await expect(fill).to.emit(jar, "RefundedNotGrandfathered").withArgs(2);
+                await expect(fill).to.emit(jar, "Reset");
                 expect(await mockERC20.balanceOf(operator.address)).to.equal(before);
                 expect(await mockERC20.balanceOf(await jar.getAddress())).to.equal(0n);
             });
@@ -7044,7 +7050,9 @@ describe("ServiceNodeRewards Contract Tests", function () {
                 await contribute(jar, contributor, quarter);
                 await time.increase(22 * day);
                 await jar.connect(contributor).withdrawContribution();
-                await jar.connect(owner).reset();
+                const reset = await jar.connect(owner).reset();
+                await expect(reset).to.emit(jar, "Reset");
+                await expect(reset).not.to.emit(jar, "RefundedNotGrandfathered");
                 expect(await mockERC20.balanceOf(await jar.getAddress())).to.equal(0n);
             });
         });
