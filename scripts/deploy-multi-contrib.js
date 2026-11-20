@@ -1,4 +1,5 @@
 const hre = require("hardhat");
+const { linkedFactory, LINKED_LIBRARIES } = require("./linking");
 
 const STAKING_TEST_AMNT = 15000000000000
 const BLS_NODES =
@@ -78,10 +79,11 @@ async function main() {
 
   seshTokenContractFactory      = await ethers.getContractFactory("MockERC20");
   snRewardsContractFactory      = await ethers.getContractFactory("MockServiceNodeRewards");
-  snContributionContractFactory = await ethers.getContractFactory("ServiceNodeContributionFactory");
+  snContributionContractFactory = await linkedFactory("ServiceNodeContributionFactory");
   seshToken             = await seshTokenContractFactory.deploy("SESH Token", "SESH", 240_000_000n * 1_000_000_000n);
   snRewards             = await snRewardsContractFactory.deploy(seshToken, STAKING_TEST_AMNT);
-  snContributionFactory = await upgrades.deployProxy(snContributionContractFactory, [await snRewards.getAddress()]);
+  snContributionFactory = await upgrades.deployProxy(snContributionContractFactory, [await snRewards.getAddress()],
+                                                     LINKED_LIBRARIES);
 
   // Prepare constructor arguments
   const _stakingRewardsContract = await snRewards.getAddress();
@@ -100,7 +102,9 @@ async function main() {
     node.blsSig,
     node.snParams,
     node.reserved,
-    false
+    deployer.address, // operator
+    false,            // manual finalize
+    false             // staked in the new token
   );
   await serviceNodeContribution.waitForDeployment();
   console.log("ServiceNodeContribution deployed to:", await serviceNodeContribution.getAddress());
@@ -116,6 +120,8 @@ async function main() {
         node.blsSig,
         node.snParams,
         node.reserved,
+        deployer.address,
+        false,
         false
       ],
     });

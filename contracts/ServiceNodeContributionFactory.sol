@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0
 pragma solidity ^0.8.26;
 
-import "./ServiceNodeContribution.sol";
+import "./ServiceNodeContributionDeployer.sol";
 import "./interfaces/IServiceNodeRewards.sol";
 import "./interfaces/IServiceNodeContributionFactory.sol";
 import "@openzeppelin/contracts-upgradeable/access/Ownable2StepUpgradeable.sol";
@@ -9,7 +9,7 @@ import "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
 
 contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeable, PausableUpgradeable, IServiceNodeContributionFactory {
 
-    uint256 public constant VERSION = 1;
+    uint256 public constant VERSION = 2;
 
     IServiceNodeRewards public stakingRewardsContract;
 
@@ -34,7 +34,27 @@ contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeabl
                     IServiceNodeRewards.ReservedContributor[] calldata reserved,
                     bool manualFinalize
     ) external whenNotPaused returns (address result) {
-        ServiceNodeContribution newContract = new ServiceNodeContribution(
+        return _deploy(key, sig, params, reserved, manualFinalize, false);
+    }
+
+    /// @notice As `deploy`, for a node staked in the rewards contract's `newToken`.
+    function deployNewToken(BN256G1.G1Point calldata key,
+                            IServiceNodeRewards.BLSSignatureParams calldata sig,
+                            IServiceNodeRewards.ServiceNodeParams calldata params,
+                            IServiceNodeRewards.ReservedContributor[] calldata reserved,
+                            bool manualFinalize
+    ) external whenNotPaused returns (address result) {
+        return _deploy(key, sig, params, reserved, manualFinalize, true);
+    }
+
+    function _deploy(BN256G1.G1Point calldata key,
+                     IServiceNodeRewards.BLSSignatureParams calldata sig,
+                     IServiceNodeRewards.ServiceNodeParams calldata params,
+                     IServiceNodeRewards.ReservedContributor[] calldata reserved,
+                     bool manualFinalize,
+                     bool inNewToken
+    ) private returns (address result) {
+        result = address(ServiceNodeContributionDeployer.deploy(
             address(stakingRewardsContract),
             stakingRewardsContract.maxContributors(),
             key,
@@ -42,10 +62,9 @@ contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeabl
             params,
             reserved,
             msg.sender,
-            manualFinalize
-        );
-
-        result = address(newContract);
+            manualFinalize,
+            inNewToken
+        ));
         deployedContracts[result] = true;
         emit NewServiceNodeContributionContract(result, params.serviceNodePubkey, msg.sender);
         return result;

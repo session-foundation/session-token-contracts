@@ -25,9 +25,10 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
 
     // Staking
     // solhint-disable-next-line var-name-mixedcase
-    IERC20                                        public immutable SESH;
+    IERC20                                        public immutable SESH; // The staked token
     IServiceNodeRewards                           public immutable stakingRewardsContract;
     uint256                                       public immutable stakingRequirement;
+    bool                                          public immutable inNewToken;
 
     // Service Node
     BN256G1.G1Point                               public blsPubkey;
@@ -97,6 +98,7 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
     /// funds the total required staking requirement of the contract.
     /// Finalisation being the registration of the node on
     /// `stakingRewardsContract`
+    /// @param _inNewToken Stake the rewards contract's `newToken` instead of SESH
     constructor(
         address _stakingRewardsContract,
         uint256 _maxContributors,
@@ -105,15 +107,20 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         IServiceNodeRewards.ServiceNodeParams memory params,
         IServiceNodeRewards.ReservedContributor[] memory reserved,
         address _operator,
-        bool _manualFinalize
+        bool _manualFinalize,
+        bool _inNewToken
     ) nzAddr(_stakingRewardsContract) nzUint(_maxContributors) {
         stakingRewardsContract = IServiceNodeRewards(_stakingRewardsContract);
-        stakingRequirement     = stakingRewardsContract.stakingRequirement();
-        SESH                   = IERC20(stakingRewardsContract.designatedToken());
+        inNewToken             = _inNewToken;
+        stakingRequirement     = _currentRequirement();
+        SESH                   = _inNewToken ? stakingRewardsContract.newToken()
+                                             : IERC20(stakingRewardsContract.designatedToken());
+        // NOTE: Only `newToken` can be unset
+        if (address(SESH) == address(0))
+            revert NewTokenNotSet();
         maxContributors        = _maxContributors;
         operator               = _operator;
-        address nilBeneficiary = address(0);
-        _resetUpdateAndContribute(key, sig, params, reserved, _manualFinalize, nilBeneficiary, 0);
+        _resetAndUpdate(key, sig, params, reserved, _manualFinalize);
     }
 
     //////////////////////////////////////////////////////////////
@@ -162,6 +169,7 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         _serviceNodeParams.serviceNodePubkey     = ed25519Pubkey;
         _serviceNodeParams.serviceNodeSignature1 = ed25519Sig0;
         _serviceNodeParams.serviceNodeSignature2 = ed25519Sig1;
+        _requireRegistrable();
 
         emit UpdatePubkeys(newBLSPubkey, ed25519Pubkey);
     }
@@ -231,7 +239,11 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         result = beneficiary == address(0) ? caller : beneficiary;
     }
 
-    function updateBeneficiary(address newBeneficiary) external { _updateBeneficiary(msg.sender, newBeneficiary); }
+    function updateBeneficiary(address newBeneficiary) external {
+        _updateBeneficiary(msg.sender, newBeneficiary);
+        if (msg.sender == operator)
+            _requireRegistrable();
+    }
 
     function _updateBeneficiary(address stakerAddr, address newBeneficiary) private {
         if (status != Status.OpenForPublicContrib && status != Status.WaitForFinalized)
@@ -272,8 +284,9 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         if (maxContributors != stakingRewardsContract.maxContributors())
             revert RewardsContractMaxContributorsChanged(maxContributors, stakingRewardsContract.maxContributors());
 
-        if (stakingRequirement != stakingRewardsContract.stakingRequirement())
-            revert RewardsContractMaxContributorsChanged(stakingRequirement, stakingRewardsContract.stakingRequirement());
+        uint256 currentRequirement = _currentRequirement();
+        if (stakingRequirement != currentRequirement)
+            revert RewardsContractMaxContributorsChanged(stakingRequirement, currentRequirement);
 
         // NOTE: Handle operator contribution, initially the operator must contribute to open the
         // contract up to public/reserved contributions.
@@ -308,6 +321,8 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         } else {
             _updateBeneficiary(caller, desiredBeneficiary);
         }
+        if (caller == operator)
+            _requireRegistrable();
 
         // NOTE: Update the amount contributed and transfer the tokens
         contributions[caller]         += amount;
@@ -348,6 +363,14 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         if (status != Status.WaitForFinalized)
             revert FinalizeNotPossible(status);
 
+        // NOTE: Refund everyone instead if the rewards contract won't register the
+        // node, for example because its window ran out while the contract filled
+        if (_unregistrable()) {
+            emit RefundedNotGrandfathered(_serviceNodeParams.serviceNodePubkey);
+            _reset();
+            return;
+        }
+
         // NOTE: Finalize the contract
         status = Status.Finalized;
         emit Finalized();
@@ -362,7 +385,31 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
 
         // NOTE: Transfer tokens and register the node on the `stakingRewardsContract`
         SESH.approve(address(stakingRewardsContract), stakingRequirement);
-        stakingRewardsContract.addBLSPublicKey(blsPubkey, _blsSignature, _serviceNodeParams, contributors);
+        if (inNewToken)
+            stakingRewardsContract.addBLSPublicKeyNewToken(blsPubkey, _blsSignature, _serviceNodeParams, contributors);
+        else
+            stakingRewardsContract.addBLSPublicKey(blsPubkey, _blsSignature, _serviceNodeParams, contributors);
+    }
+
+    function _currentRequirement() private view returns (uint256) {
+        return inNewToken ? stakingRewardsContract.newTokenStakingRequirement()
+                          : stakingRewardsContract.stakingRequirement();
+    }
+
+    /// @dev Whether `stakingRewardsContract` won't register this node: once it has a `newToken`, it
+    /// only takes SESH from a node grandfathered for the operator's beneficiary, within its window.
+    /// A node registered before the cutoff is listed when it leaves.
+    function _unregistrable() private view returns (bool) {
+        if (inNewToken || address(stakingRewardsContract.newToken()) == address(0))
+            return false;
+        (address beneficiary, uint64 expiry) = stakingRewardsContract.grandfathered(_serviceNodeParams.serviceNodePubkey);
+        return expiry < block.timestamp ||
+               (_contributorAddresses.length > 0 && _contributorAddresses[0].beneficiary != beneficiary);
+    }
+
+    function _requireRegistrable() private view {
+        if (_unregistrable())
+            revert NotGrandfathered(_serviceNodeParams.serviceNodePubkey);
     }
 
     function reset() external onlyOperator { _reset(); }
@@ -403,23 +450,23 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
                                       bool _manualFinalize,
                                       address beneficiary,
                                       uint256 amount) external onlyOperator {
-        _resetUpdateAndContribute(key, sig, params, reserved, _manualFinalize, beneficiary, amount);
+        _resetAndUpdate(key, sig, params, reserved, _manualFinalize);
+        if (amount > 0)
+            _contributeFunds(operator, beneficiary, amount);
     }
 
-    function _resetUpdateAndContribute(BN256G1.G1Point memory key,
-                                       IServiceNodeRewards.BLSSignatureParams memory sig,
-                                       IServiceNodeRewards.ServiceNodeParams memory params,
-                                       IServiceNodeRewards.ReservedContributor[] memory reserved,
-                                       bool _manualFinalize,
-                                       address beneficiary,
-                                       uint256 amount) private {
+    /// @dev `resetUpdateAndContribute` without the contribution.  The constructor uses it, which keeps
+    /// the contribution code out of the creation code.
+    function _resetAndUpdate(BN256G1.G1Point memory key,
+                             IServiceNodeRewards.BLSSignatureParams memory sig,
+                             IServiceNodeRewards.ServiceNodeParams memory params,
+                             IServiceNodeRewards.ReservedContributor[] memory reserved,
+                             bool _manualFinalize) private {
         _reset();
         _updatePubkeys(key, sig, params.serviceNodePubkey, params.serviceNodeSignature1, params.serviceNodeSignature2);
         _updateFee(params.fee);
         _updateReservedContributors(reserved);
         _updateManualFinalize(_manualFinalize);
-        if (amount > 0)
-            _contributeFunds(operator, beneficiary, amount);
     }
 
     function rescueERC20(address tokenAddress) external onlyOperator {

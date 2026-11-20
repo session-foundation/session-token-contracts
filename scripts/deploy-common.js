@@ -6,6 +6,7 @@
 // global scope, and execute the script.
 const hre = require("hardhat");
 const chalk = require('chalk')
+const { linkedFactory, LINKED_LIBRARIES } = require('./linking');
 
 async function deployTestnetContracts(tokenName, tokenSymbol, args = {}, verify = true, local_devnet = false) {
     args.TOKEN_NAME   = tokenName;
@@ -54,12 +55,16 @@ async function deployContracts(args = {}, verify = true) {
         }
     }
 
-    // Get signers
-    [owner] = await ethers.getSigners();
+    // Get signers.  A second account, when there is one, deploys the helper contracts, so the
+    // contract addresses that the oxen-core devnet and the C++ tests expect don't change.
+    const signers = await ethers.getSigners();
+    [owner] = signers;
+    const helperDeployer = signers[1] ?? owner;
 
+    // The pool's beneficiary is set below, once ServiceNodeRewards exists
     const rewardPoolFactoryName = mainnet ? "RewardRatePool" : "TestnetRewardRatePool";
     RewardRatePool = await ethers.getContractFactory(rewardPoolFactoryName);
-    rewardRatePool = await upgrades.deployProxy(RewardRatePool, [await owner.getAddress(), await tokenContract.getAddress()]);
+    rewardRatePool = await upgrades.deployProxy(RewardRatePool, [ethers.ZeroAddress, await tokenContract.getAddress()]);
 
     await tokenContract.transfer(rewardRatePool, POOL_INITIAL);
 
@@ -70,7 +75,7 @@ async function deployContracts(args = {}, verify = true) {
     } else {
         serviceNodeRewardsDeployContract = local_devnet ? "LocalDevnetServiceNodeRewards" : "TestnetServiceNodeRewards";
     }
-    ServiceNodeRewardsMaster = await ethers.getContractFactory(serviceNodeRewardsDeployContract);
+    ServiceNodeRewardsMaster = await linkedFactory(serviceNodeRewardsDeployContract, helperDeployer);
 
     serviceNodeRewards = await upgrades.deployProxy(ServiceNodeRewardsMaster,[
         await tokenContract.getAddress(),  // token address
@@ -80,15 +85,16 @@ async function deployContracts(args = {}, verify = true) {
         3,                                 // liquidator reward ratio
         17,                                // pool share of liquidation ratio
         9980                               // recipient ratio
-    ]);
+    ], LINKED_LIBRARIES);
     await serviceNodeRewards.waitForDeployment();
 
-    snContributionContractFactory = await ethers.getContractFactory("ServiceNodeContributionFactory");
+    snContributionContractFactory = await linkedFactory("ServiceNodeContributionFactory", helperDeployer);
     snContributionFactory         = await upgrades.deployProxy(snContributionContractFactory,
-                                                               [await serviceNodeRewards.getAddress()]);
+                                                               [await serviceNodeRewards.getAddress()],
+                                                               LINKED_LIBRARIES);
     await snContributionFactory.waitForDeployment();
 
-    rewardRatePool.setBeneficiary(serviceNodeRewards);
+    await (await rewardRatePool.setBeneficiary(serviceNodeRewards)).wait();
 
     console.log(
         '  ',

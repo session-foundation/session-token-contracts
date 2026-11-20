@@ -622,7 +622,8 @@ library BN256G2 {
         return (G2Point([x2, x1], [y2, y1]));
     }
 
-    function hashToG2(bytes memory message, bytes32 hashToG2Tag) internal view returns (G2Point memory) {
+    // Public, so it runs in the deployed library: ServiceNodeRewards would not fit the code size limit with it
+    function hashToG2(bytes memory message, bytes32 hashToG2Tag) public view returns (G2Point memory) {
         G2Point memory map = mapToG2(message, hashToG2Tag);
         (uint256 x1, uint256 x2, uint256 y1, uint256 y2) = ECTwistMulByCofactor(map.X[1], map.X[0], map.Y[1], map.Y[0]);
         return (G2Point([x2, x1], [y2, y1]));

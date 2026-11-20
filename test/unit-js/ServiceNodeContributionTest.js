@@ -1,6 +1,7 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
 const {getContractEvent} = require("./util");
+const { linkedFactory, LINKED_LIBRARIES } = require("../../scripts/linking");
 
 // NOTE: Constants
 const STAKING_TEST_AMNT = 15000000000000
@@ -136,7 +137,7 @@ describe("ServiceNodeContribution Contract Tests", function () {
     before(async function () {
         seshTokenContractFactory      = await ethers.getContractFactory("MockERC20");
         snRewardsContractFactory      = await ethers.getContractFactory("MockServiceNodeRewards");
-        snContributionContractFactory = await ethers.getContractFactory("ServiceNodeContributionFactory");
+        snContributionContractFactory = await linkedFactory("ServiceNodeContributionFactory");
 
         const [owner, operator] = await ethers.getSigners();
     });
@@ -146,7 +147,7 @@ describe("ServiceNodeContribution Contract Tests", function () {
         // NOTE: Deploy contract instances
         seshToken             = await seshTokenContractFactory.deploy("SESH Token", "SESH", 240_000_000n * 1_000_000_000n);
         snRewards             = await snRewardsContractFactory.deploy(seshToken, STAKING_TEST_AMNT);
-        snContributionFactory = await upgrades.deployProxy(snContributionContractFactory, [await snRewards.getAddress()]);
+        snContributionFactory = await upgrades.deployProxy(snContributionContractFactory, [await snRewards.getAddress()], LINKED_LIBRARIES);
     });
 
     it("Verify staking rewards contract is set", async function () {

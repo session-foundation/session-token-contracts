@@ -1,5 +1,6 @@
 const { expect } = require("chai");
 const { ethers, upgrades } = require("hardhat");
+const { linkedFactory, LINKED_LIBRARIES } = require("../../scripts/linking");
 
 async function verifySeedData(contractSN, seedEntry) {
     expect(contractSN.blsPubkey[0]).to.equal(BigInt(seedEntry.blsPubkey.X));
@@ -35,7 +36,7 @@ describe("TestnetServiceNodeRewards Contract Tests", function () {
         // Get signers
         [owner, foundationPool] = await ethers.getSigners();
 
-        ServiceNodeRewardsMaster = await ethers.getContractFactory("TestnetServiceNodeRewards");
+        ServiceNodeRewardsMaster = await linkedFactory("TestnetServiceNodeRewards");
         serviceNodeRewards = await upgrades.deployProxy(ServiceNodeRewardsMaster,
             [ await mockERC20.getAddress(),    // token address
             await foundationPool.getAddress(), // foundation pool address
@@ -44,7 +45,7 @@ describe("TestnetServiceNodeRewards Contract Tests", function () {
             1,                                 // liquidator reward ratio
             1,                                 // pool share of liquidation ratio
             8                                  // recipient ratio
-            ]);
+            ], LINKED_LIBRARIES);
     });
 
     it("Seed and test the admin exit", async function () {

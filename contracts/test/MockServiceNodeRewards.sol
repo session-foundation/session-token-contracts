@@ -36,6 +36,11 @@ contract MockServiceNodeRewards is Ownable {
         return _maxContributors;
     }
 
+    // SESH only: no new token, so contribution contracts take any node
+    function newToken() external pure returns (IERC20) {
+        return IERC20(address(0));
+    }
+
     function validateProofOfPossession(
         BN256G1.G1Point memory blsPubkey,
         IServiceNodeRewards.BLSSignatureParams calldata blsSignature,

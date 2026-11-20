@@ -51,6 +51,10 @@ interface IServiceNodeContribution {
     event UpdatePubkeys                 (BN256G1.G1Point newBLSPubkey, uint256 newEd25519Pubkey);
     event UpdateReservedContributors    (IServiceNodeRewards.ReservedContributor[] newReservedContributors);
     event Reset                         ();
+    /// @notice Finalizing refunded every contributor instead, because the rewards contract won't
+    /// register the node (see `NotGrandfathered`). `Reset` follows: this tells the refund apart
+    /// from an operator's reset.
+    event RefundedNotGrandfathered      (uint256 ed25519Pubkey);
 
     //////////////////////////////////////////////////////////////
     //                                                          //
@@ -105,6 +109,16 @@ interface IServiceNodeContribution {
     /// operator
     error OnlyOperatorIsAuthorised                     (address addr, address operator);
     error MaxContributorsExceeded                      (uint256 maxContributors);
+
+    /// @notice A new token stake, but the rewards contract has no `newToken`.
+    error NewTokenNotSet                               ();
+
+    /// @notice The rewards contract won't register this SESH node: once it has a
+    /// `newToken`, it only takes SESH from a node grandfathered for the
+    /// operator's beneficiary, within its window (see
+    /// `ServiceNodeRewards.grandfathered`). A node registered before the cutoff
+    /// is listed when it leaves.
+    error NotGrandfathered                             (uint256 ed25519Pubkey);
     error RescueBalanceIsEmpty                         (address token);
     error RescueNotPossible                            (Status status);
     error ReservedContributorHasZeroAddress            (uint256 index);
@@ -216,6 +230,11 @@ interface IServiceNodeContribution {
 
     /// @notice Activate the node by transferring the registration details and
     /// tokens to the `stakingRewardsContract`.
+    ///
+    /// If the `stakingRewardsContract` won't register the node (see
+    /// `NotGrandfathered`), for example because its window ran out while the
+    /// contract filled, this refunds every contribution and resets the contract
+    /// instead.
     ///
     /// After finalisation the contract can be reused by invoking `reset`.
     function finalize() external;
