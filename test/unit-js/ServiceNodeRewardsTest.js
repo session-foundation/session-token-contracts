@@ -6880,7 +6880,7 @@ describe("ServiceNodeRewards Contract Tests", function () {
             const tx = await factory.connect(operator).deployNewToken(blsPubkey2, noSig, snParams(2), [], false);
             const jar = await ethers.getContractAt("ServiceNodeContribution",
                 getContractEvent((await tx.wait()).logs, "NewServiceNodeContributionContract").args[0]);
-            expect(await jar.SESH()).to.equal(await token.getAddress());
+            expect(await jar.TOKEN()).to.equal(await token.getAddress());
             await token.transfer(operator.address, newReq);
             await token.connect(operator).approve(await jar.getAddress(), newReq);
             await expect(jar.connect(operator).contributeFunds(newReq, operator.address))

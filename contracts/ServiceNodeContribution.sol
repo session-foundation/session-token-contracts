@@ -25,7 +25,7 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
 
     // Staking
     // solhint-disable-next-line var-name-mixedcase
-    IERC20                                        public immutable SESH; // The staked token
+    IERC20                                        public immutable TOKEN; // The staked token
     IServiceNodeRewards                           public immutable stakingRewardsContract;
     uint256                                       public immutable stakingRequirement;
     bool                                          public immutable inNewToken;
@@ -113,10 +113,10 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         stakingRewardsContract = IServiceNodeRewards(_stakingRewardsContract);
         inNewToken             = _inNewToken;
         stakingRequirement     = _currentRequirement();
-        SESH                   = _inNewToken ? stakingRewardsContract.newToken()
+        TOKEN                  = _inNewToken ? stakingRewardsContract.newToken()
                                              : IERC20(stakingRewardsContract.designatedToken());
         // NOTE: Only `newToken` can be unset
-        if (address(SESH) == address(0))
+        if (address(TOKEN) == address(0))
             revert NewTokenNotSet();
         maxContributors        = _maxContributors;
         operator               = _operator;
@@ -349,7 +349,7 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
 
         // NOTE: Transfer funds from sender to contract
         emit NewContribution(caller, desiredBeneficiary, amount);
-        SESH.safeTransferFrom(caller, address(this), amount);
+        TOKEN.safeTransferFrom(caller, address(this), amount);
 
         // NOTE: Auto finalize the node if valid
         if (status == Status.WaitForFinalized && !manualFinalize) {
@@ -384,7 +384,7 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         }
 
         // NOTE: Transfer tokens and register the node on the `stakingRewardsContract`
-        SESH.approve(address(stakingRewardsContract), stakingRequirement);
+        TOKEN.approve(address(stakingRewardsContract), stakingRequirement);
         if (inNewToken)
             stakingRewardsContract.addBLSPublicKeyNewToken(blsPubkey, _blsSignature, _serviceNodeParams, contributors);
         else
@@ -423,7 +423,7 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
             address toRemove = _contributorAddresses[i].addr;
             uint256 refund   = contributions[toRemove];
             if (status != Status.Finalized && refund > 0)
-                SESH.safeTransfer(toRemove, refund);
+                TOKEN.safeTransfer(toRemove, refund);
             clearContributorMapData(toRemove);
             unchecked { i += 1; }
         }
@@ -524,9 +524,9 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
     ///   1) Removing contributor from contribution mapping
     ///   2) Removing their address from the contribution array
     ///   3) Resetting the addresses reservation amounts (if applicable)
-    ///   4) Refunding the SESH amount contributed to the contributor
+    ///   4) Refunding the TOKEN amount contributed to the contributor
     ///
-    /// @return result The amount of SESH refunded for the given `toRemove`
+    /// @return result The amount of TOKEN refunded for the given `toRemove`
     /// address. If `toRemove` is not a contributor/does not exist, 0 is returned
     /// as the refunded amount.
     function removeAndRefundContributor(address toRemove) private returns (uint256 result) {
@@ -552,13 +552,13 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         ReservedContribution storage reserved = reservedContributions[toRemove];
         reserved.received                     = false;
 
-        // 4) Refunding the SESH amount contributed to the contributor
+        // 4) Refunding the TOKEN amount contributed to the contributor
         if (status == Status.Finalized) {
             // NOTE: Funds have been transferred out already, we just needed to
             // clean up the contract book-keeping for `toRemove`.
             result = 0;
         } else {
-            SESH.safeTransfer(toRemove, result);
+            TOKEN.safeTransfer(toRemove, result);
 
             // NOTE: Reopen the contract for contribution if we were previously
             // ready to be finalized (e.g. fully collateralised)
