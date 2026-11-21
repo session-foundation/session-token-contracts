@@ -286,7 +286,7 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
 
         uint256 currentRequirement = _currentRequirement();
         if (stakingRequirement != currentRequirement)
-            revert RewardsContractMaxContributorsChanged(stakingRequirement, currentRequirement);
+            revert RewardsContractStakingRequirementChanged(stakingRequirement, currentRequirement);
 
         // NOTE: Handle operator contribution, initially the operator must contribute to open the
         // contract up to public/reserved contributions.

@@ -6888,6 +6888,20 @@ describe("ServiceNodeRewards Contract Tests", function () {
             expect(await rewards.stakedInNewToken(2)).to.be.true;
         });
 
+        it("refuses contributions once the staking requirement has changed", async function () {
+            const Factory = await linkedFactory("ServiceNodeContributionFactory");
+            const factory = await upgrades.deployProxy(Factory, [await rewards.getAddress()], LINKED_LIBRARIES);
+            const tx = await factory.connect(operator).deployNewToken(blsPubkey2, noSig, snParams(2), [], false);
+            const jar = await ethers.getContractAt("ServiceNodeContribution",
+                getContractEvent((await tx.wait()).logs, "NewServiceNodeContributionContract").args[0]);
+            await rewards.setNewTokenStakingRequirement(newReq * 2n);
+            await token.transfer(operator.address, newReq);
+            await token.connect(operator).approve(await jar.getAddress(), newReq);
+            await expect(jar.connect(operator).contributeFunds(newReq, operator.address))
+                .to.be.revertedWithCustomError(jar, "RewardsContractStakingRequirementChanged")
+                .withArgs(newReq, newReq * 2n);
+        });
+
         describe("Contribution contracts", function () {
             const day = 24 * 3600;
             const quarter = staking_req / 4n;
