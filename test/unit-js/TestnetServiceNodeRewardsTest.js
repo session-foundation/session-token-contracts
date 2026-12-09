@@ -1,5 +1,6 @@
 const { expect } = require("chai");
 const { ethers, upgrades } = require("hardhat");
+const { deployRewardsProxy } = require("./util.js");
 
 async function verifySeedData(contractSN, seedEntry) {
     expect(contractSN.blsPubkey[0]).to.equal(BigInt(seedEntry.blsPubkey.X));
@@ -35,8 +36,7 @@ describe("TestnetServiceNodeRewards Contract Tests", function () {
         // Get signers
         [owner, foundationPool] = await ethers.getSigners();
 
-        ServiceNodeRewardsMaster = await ethers.getContractFactory("TestnetServiceNodeRewards");
-        serviceNodeRewards = await upgrades.deployProxy(ServiceNodeRewardsMaster,
+        serviceNodeRewards = await deployRewardsProxy("TestnetServiceNodeRewards",
             [ await mockERC20.getAddress(),    // token address
             await foundationPool.getAddress(), // foundation pool address
             staking_req,                       // testnet staking requirement

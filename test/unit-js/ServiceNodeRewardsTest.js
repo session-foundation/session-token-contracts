@@ -1,5 +1,6 @@
 const { expect } = require("chai");
 const { ethers, upgrades } = require("hardhat");
+const { deployRewardsProxy } = require("./util.js");
 
 async function verifySeedData(contractSN, seedEntry) {
     expect(contractSN.blsPubkey[0]).to.equal(BigInt(seedEntry.blsPubkey.X));
@@ -35,8 +36,7 @@ describe("ServiceNodeRewards Contract Tests", function () {
         // Get signers
         [owner, foundationPool] = await ethers.getSigners();
 
-        ServiceNodeRewardsMaster = await ethers.getContractFactory("contracts/ServiceNodeRewards.sol:ServiceNodeRewards");
-        serviceNodeRewards = await upgrades.deployProxy(ServiceNodeRewardsMaster, 
+        serviceNodeRewards = await deployRewardsProxy("contracts/ServiceNodeRewards.sol:ServiceNodeRewards",
             [ await mockERC20.getAddress(),              // token address
             await foundationPool.getAddress(),         // foundation pool address
             staking_req,                    // testnet staking requirement
@@ -6589,6 +6589,10 @@ describe("ServiceNodeRewards Contract Tests", function () {
     // These tests verify that staking requirements get checked if you bypass the multi-contrib
     // helper and submit directly into the rewards contract.
     describe("Direct rewards contract multi-contributor", function () {
+        // addBLSPublicKey is overloaded with a BLS12-381 version taking the same number of
+        // arguments, so ethers needs the full signature.
+        const ADD_BN254_PUBLIC_KEY =
+            "addBLSPublicKey((uint256,uint256),(uint256,uint256,uint256,uint256),(uint256,uint256,uint256,uint16),((address,address),uint256)[])";
         let submitter;
         let contributor;
         let contr_addr;
@@ -6646,7 +6650,7 @@ describe("ServiceNodeRewards Contract Tests", function () {
         // we get that far we consider it successful.
 
         it("allows 30% operator stake", async function () {
-            await expect(serviceNodeRewards.connect(submitter).addBLSPublicKey(
+            await expect(serviceNodeRewards.connect(submitter)[ADD_BN254_PUBLIC_KEY](
                 blsPubkey,
                 blsSig,
                 snParams,
@@ -6654,7 +6658,7 @@ describe("ServiceNodeRewards Contract Tests", function () {
         });
 
         it("allows 25% operator stake", async function () {
-            await expect(serviceNodeRewards.connect(submitter).addBLSPublicKey(
+            await expect(serviceNodeRewards.connect(submitter)[ADD_BN254_PUBLIC_KEY](
                 blsPubkey,
                 blsSig,
                 snParams,
@@ -6662,7 +6666,7 @@ describe("ServiceNodeRewards Contract Tests", function () {
         });
 
         it("rejects 24% operator stake", async function () {
-            await expect(serviceNodeRewards.connect(submitter).addBLSPublicKey(
+            await expect(serviceNodeRewards.connect(submitter)[ADD_BN254_PUBLIC_KEY](
                 blsPubkey,
                 blsSig,
                 snParams,
@@ -6670,7 +6674,7 @@ describe("ServiceNodeRewards Contract Tests", function () {
         });
 
         it("rejects too little staked", async function () {
-            await expect(serviceNodeRewards.connect(submitter).addBLSPublicKey(
+            await expect(serviceNodeRewards.connect(submitter)[ADD_BN254_PUBLIC_KEY](
                 blsPubkey,
                 blsSig,
                 snParams,
@@ -6678,7 +6682,7 @@ describe("ServiceNodeRewards Contract Tests", function () {
         });
 
         it("rejects too much staked", async function () {
-            await expect(serviceNodeRewards.connect(submitter).addBLSPublicKey(
+            await expect(serviceNodeRewards.connect(submitter)[ADD_BN254_PUBLIC_KEY](
                 blsPubkey,
                 blsSig,
                 snParams,

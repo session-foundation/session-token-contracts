@@ -1,0 +1,133 @@
+const { expect } = require("chai");
+const { ethers, network } = require("hardhat");
+const { time, loadFixture } = require("@nomicfoundation/hardhat-network-helpers");
+const { deployRewardsLibraries } = require("./util.js");
+const bls = require("./bls381.js");
+const setup = require("./rewardsSetup.js");
+
+// These values were produced by oxend's own BLS12-381 code (blst), for oxend's localdev network,
+// whose chain ID is hardhat's and whose rewards contract address is given in the fixture.  The
+// registration values come from oxend's bls381_registration::sign; oxend does not build reward,
+// exit and liquidation messages yet, so those were assembled from the specification by the
+// generator and signed with oxend's eth::bls381::sign.
+const vectors = require("./fixtures/oxend-bls381-localdev.json");
+
+const ADD = "addBLSPublicKey(bytes32[3],bytes32[6],(uint256,uint256,uint256,uint16),((address,address),uint256)[])";
+const VALIDATE = "validateProofOfPossession(bytes32[3],bytes32[6],address,uint256)";
+const UPDATE = "updateRewardsBalance(address,uint256,bytes32[6],uint64[])";
+const EXIT = "exitBLSPublicKeyWithSignature(uint256,uint256,bytes32[6],uint64[])";
+const LIQUIDATE = "liquidateBLSPublicKeyWithSignature(uint256,uint256,bytes32[6],uint64[])";
+const REGISTRATION_LEAD_TIME = 3 * 60 * 60;
+const SUBMISSION_DELAY = 60;
+
+describe("BLS12-381 values produced by oxend", function () {
+    let owner, foundationPool;
+    let token, rewards;
+    const nodes = vectors.nodes;
+
+    // The tests move the clock to the fixture's timestamp, far in the future, so the whole chain is
+    // restored afterwards for the tests that follow.
+    let chainSnapshot;
+
+    before(async function () {
+        if (BigInt(vectors.chainId) !== BigInt(network.config.chainId)) this.skip();
+        chainSnapshot = await network.provider.send("evm_snapshot");
+    });
+
+    after(async function () {
+        if (chainSnapshot) await network.provider.send("evm_revert", [chainSnapshot]);
+    });
+
+    // The contract lives at a fixed address, so each test starts from a snapshot of the state that
+    // this sets up rather than from a new deployment.
+    async function registeredNodes() {
+        [owner, foundationPool] = await ethers.getSigners();
+        token = await setup.deployToken();
+
+        // Installs the rewards contract's code at the address that oxend signs for.
+        const libraries = await deployRewardsLibraries();
+        const implementation = await (
+            await ethers.getContractFactory("contracts/ServiceNodeRewards.sol:ServiceNodeRewards", { libraries })
+        ).deploy();
+        const code = await ethers.provider.getCode(await implementation.getAddress());
+        await network.provider.send("hardhat_setCode", [vectors.rewardsContract, code]);
+        rewards = await ethers.getContractAt("contracts/ServiceNodeRewards.sol:ServiceNodeRewards", vectors.rewardsContract);
+        await (await rewards.initialize(...setup.initArgs(await token.getAddress(), foundationPool.address))).wait();
+
+        await setup.switchToBLS381(rewards, []);
+        await (await rewards.start()).wait();
+        await (await token.approve(vectors.rewardsContract, 3n * setup.STAKING_REQUIREMENT)).wait();
+        await (await token.transfer(vectors.rewardsContract, setup.STAKING_REQUIREMENT)).wait();
+
+        // Registers the three nodes, operated by the address that oxend's proofs of possession
+        // name, early enough for them to be removable at the fixture's timestamp.
+        await time.setNextBlockTimestamp(vectors.timestamp - REGISTRATION_LEAD_TIME);
+        const operatorStake = setup.STAKING_REQUIREMENT / 4n;
+        for (const node of nodes) {
+            const v2 = ethers.getBytes(node.ed25519SignatureV2);
+            const params = [node.ed25519Pubkey, ethers.hexlify(v2.slice(0, 32)), ethers.hexlify(v2.slice(32)), 0];
+            const contributors = [
+                [[vectors.operator, vectors.operator], operatorStake],
+                [[owner.address, owner.address], setup.STAKING_REQUIREMENT - operatorStake],
+            ];
+            await (
+                await rewards[ADD](bls.words(node.bls381Pubkey), bls.words(node.proofOfPossession), params, contributors)
+            ).wait();
+            node.id = await rewards.ed25519ToServiceNodeID(node.ed25519Pubkey);
+        }
+    }
+
+    beforeEach(async function () {
+        await loadFixture(registeredNodes);
+    });
+
+    it("accepts oxend's proofs of possession", async function () {
+        for (const node of nodes) {
+            await expect(
+                rewards[VALIDATE](bls.words(node.bls381Pubkey), bls.words(node.proofOfPossession), vectors.operator, node.ed25519Pubkey),
+            ).to.not.be.reverted;
+            expect(ethers.concat([...(await rewards.bls381Pubkey(node.id))])).to.equal(node.bls381Pubkey);
+        }
+    });
+
+    it("accepts oxend's aggregate reward signature from every node", async function () {
+        const { recipient, amount, signatureByAll } = vectors.reward;
+        await expect(rewards[UPDATE](recipient, amount, bls.words(signatureByAll), []))
+            .to.emit(rewards, "RewardsBalanceUpdated")
+            .withArgs(ethers.getAddress(recipient), amount, 0);
+    });
+
+    it("accepts oxend's aggregate reward signature with a non-signer", async function () {
+        const { recipient, amount, signatureWithoutThird } = vectors.reward;
+        await expect(rewards[UPDATE](recipient, amount, bls.words(signatureWithoutThird), [nodes[2].id])).to.emit(
+            rewards,
+            "RewardsBalanceUpdated",
+        );
+        await expect(
+            rewards[UPDATE](recipient, amount + 1, bls.words(signatureWithoutThird), [nodes[2].id]),
+        ).to.be.revertedWithCustomError(rewards, "InvalidBLS381Signature");
+    });
+
+    it("accepts oxend's exit and liquidation signatures", async function () {
+        await time.setNextBlockTimestamp(vectors.timestamp + SUBMISSION_DELAY);
+        await expect(rewards[EXIT](nodes[2].ed25519Pubkey, vectors.timestamp, bls.words(vectors.exitThirdSignedByAll), []))
+            .to.emit(rewards, "ServiceNodeExitV2")
+            .withArgs(
+                nodes[2].id,
+                owner.address,
+                setup.STAKING_REQUIREMENT,
+                nodes[2].ed25519Pubkey,
+                bls.words(nodes[2].bls381Pubkey),
+            );
+        await expect(
+            rewards[LIQUIDATE](
+                nodes[1].ed25519Pubkey,
+                vectors.timestamp,
+                bls.words(vectors.liquidateSecondSignedByFirstTwo),
+                [],
+            ),
+        )
+            .to.emit(rewards, "ServiceNodeLiquidatedV2")
+            .withArgs(nodes[1].id, owner.address, nodes[1].ed25519Pubkey, bls.words(nodes[1].bls381Pubkey));
+    });
+});
