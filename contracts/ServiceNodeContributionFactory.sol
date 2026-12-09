@@ -9,7 +9,7 @@ import "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
 
 contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeable, PausableUpgradeable, IServiceNodeContributionFactory {
 
-    uint256 public constant VERSION = 1;
+    uint256 public constant VERSION = 2;
 
     IServiceNodeRewards public stakingRewardsContract;
 
@@ -27,9 +27,11 @@ contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeabl
     }
 
     /// @notice Create a new multi-contrib contract, tracked by this factory.
+    /// The contract holds a BLS12-381 key and proof of possession, so this
+    /// reverts until the rewards contract has switched to BLS12-381 signatures.
     /// @return result The address of the new multi-contrib contract
-    function deploy(BN256G1.G1Point calldata key,
-                    IServiceNodeRewards.BLSSignatureParams calldata sig,
+    function deploy(bytes32[3] calldata key,
+                    bytes32[6] calldata sig,
                     IServiceNodeRewards.ServiceNodeParams calldata params,
                     IServiceNodeRewards.ReservedContributor[] calldata reserved,
                     bool manualFinalize

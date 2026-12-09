@@ -19,6 +19,9 @@ import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 ///
 /// This contract supports revoking of the contract prior to finalisation,
 /// refunding the contribution to the contributors and the operator.
+///
+/// The node's BLS key is a BLS12-381 key, so this contract can only register a
+/// node after the rewards contract has switched to BLS12-381 signatures.
 contract ServiceNodeContribution is Shared, IServiceNodeContribution {
     // Definitions
     using SafeERC20 for IERC20;
@@ -30,9 +33,9 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
     uint256                                       public immutable stakingRequirement;
 
     // Service Node
-    BN256G1.G1Point                               public blsPubkey;
+    bytes32[3]                                    private _blsPubkey;
     IServiceNodeRewards.ServiceNodeParams         public _serviceNodeParams;
-    IServiceNodeRewards.BLSSignatureParams        public _blsSignature;
+    bytes32[6]                                    private _blsSignature;
 
     // Contributions
     address                                       public immutable operator;
@@ -81,11 +84,12 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
     ///
     /// @param _stakingRewardsContract Address of the staking rewards contract.
     /// @param _maxContributors Maximum number of contributors allowed.
-    /// @param key 64 byte BLS public key for the node.
-    /// @param sig 128 byte BLS proof-of-posession signature that proves the
-    /// caller knows the secret component of `key`.
+    /// @param key 96 byte BLS12-381 public key for the node.
+    /// @param sig 192 byte BLS12-381 proof-of-posession signature that proves
+    /// the caller knows the secret component of `key`.
     /// @param params Node registration parameters including the Ed25519 public
-    /// key, a signature and the fee the operator is charging.
+    /// key, its "v2" signature (of the Ed25519 public key followed by `key`)
+    /// and the fee the operator is charging.
     /// @param reserved The new array of reserved contributors with their
     /// proportion of stake they must fulfill in the node.
     /// @param _operator The owner and operator of the node that will be
@@ -100,8 +104,8 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
     constructor(
         address _stakingRewardsContract,
         uint256 _maxContributors,
-        BN256G1.G1Point memory key,
-        IServiceNodeRewards.BLSSignatureParams memory sig,
+        bytes32[3] memory key,
+        bytes32[6] memory sig,
         IServiceNodeRewards.ServiceNodeParams memory params,
         IServiceNodeRewards.ReservedContributor[] memory reserved,
         address _operator,
@@ -112,8 +116,15 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         SESH                   = IERC20(stakingRewardsContract.designatedToken());
         maxContributors        = _maxContributors;
         operator               = _operator;
-        address nilBeneficiary = address(0);
-        _resetUpdateAndContribute(key, sig, params, reserved, _manualFinalize, nilBeneficiary, 0);
+
+        // A new contract has nothing to reset or refund, so this sets the node parameters directly
+        // rather than through `_resetUpdateAndContribute`, which keeps the reset and contribution
+        // code out of the constructor: the factory that deploys this contract is close to the
+        // maximum code size.
+        _updatePubkeys(key, sig, params.serviceNodePubkey, params.serviceNodeSignature1, params.serviceNodeSignature2);
+        _updateFee(params.fee);
+        _updateReservedContributors(reserved);
+        _updateManualFinalize(_manualFinalize);
     }
 
     //////////////////////////////////////////////////////////////
@@ -139,23 +150,23 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         emit UpdateFee(fee);
     }
 
-    function updatePubkeys(BN256G1.G1Point memory newBLSPubkey,
-                           IServiceNodeRewards.BLSSignatureParams memory newBLSSig,
+    function updatePubkeys(bytes32[3] memory newBLSPubkey,
+                           bytes32[6] memory newBLSSig,
                            uint256 ed25519Pubkey,
                            uint256 ed25519Sig0,
                            uint256 ed25519Sig1) external onlyOperator {
         _updatePubkeys(newBLSPubkey, newBLSSig, ed25519Pubkey, ed25519Sig0, ed25519Sig1);
     }
 
-    function _updatePubkeys(BN256G1.G1Point memory newBLSPubkey,
-                            IServiceNodeRewards.BLSSignatureParams memory newBLSSig,
+    function _updatePubkeys(bytes32[3] memory newBLSPubkey,
+                            bytes32[6] memory newBLSSig,
                             uint256 ed25519Pubkey,
                             uint256 ed25519Sig0,
                             uint256 ed25519Sig1) private requireWaitForOperatorContribStatus {
         stakingRewardsContract.validateProofOfPossession(newBLSPubkey, newBLSSig, operator, ed25519Pubkey);
 
         // NOTE: Update BLS keys
-        blsPubkey                                = newBLSPubkey;
+        _blsPubkey                               = newBLSPubkey;
         _blsSignature                            = newBLSSig;
 
         // NOTE: Update Ed25519 keys
@@ -163,7 +174,7 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         _serviceNodeParams.serviceNodeSignature1 = ed25519Sig0;
         _serviceNodeParams.serviceNodeSignature2 = ed25519Sig1;
 
-        emit UpdatePubkeys(newBLSPubkey, ed25519Pubkey);
+        emit UpdatePubkeysV2(newBLSPubkey, ed25519Pubkey);
     }
 
     function updateReservedContributors(IServiceNodeRewards.ReservedContributor[] memory reserved) external onlyOperator {
@@ -362,7 +373,7 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
 
         // NOTE: Transfer tokens and register the node on the `stakingRewardsContract`
         SESH.approve(address(stakingRewardsContract), stakingRequirement);
-        stakingRewardsContract.addBLSPublicKey(blsPubkey, _blsSignature, _serviceNodeParams, contributors);
+        stakingRewardsContract.addBLSPublicKey(_blsPubkey, _blsSignature, _serviceNodeParams, contributors);
     }
 
     function reset() external onlyOperator { _reset(); }
@@ -396,8 +407,8 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         emit Reset();
     }
 
-    function resetUpdateAndContribute(BN256G1.G1Point memory key,
-                                      IServiceNodeRewards.BLSSignatureParams memory sig,
+    function resetUpdateAndContribute(bytes32[3] memory key,
+                                      bytes32[6] memory sig,
                                       IServiceNodeRewards.ServiceNodeParams memory params,
                                       IServiceNodeRewards.ReservedContributor[] memory reserved,
                                       bool _manualFinalize,
@@ -406,8 +417,8 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         _resetUpdateAndContribute(key, sig, params, reserved, _manualFinalize, beneficiary, amount);
     }
 
-    function _resetUpdateAndContribute(BN256G1.G1Point memory key,
-                                       IServiceNodeRewards.BLSSignatureParams memory sig,
+    function _resetUpdateAndContribute(bytes32[3] memory key,
+                                       bytes32[6] memory sig,
                                        IServiceNodeRewards.ServiceNodeParams memory params,
                                        IServiceNodeRewards.ReservedContributor[] memory reserved,
                                        bool _manualFinalize,
@@ -528,7 +539,11 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
     //                                                          //
     //////////////////////////////////////////////////////////////
 
-    function blsSignature() external view returns (IServiceNodeRewards.BLSSignatureParams memory) {
+    function blsPubkey() external view returns (bytes32[3] memory) {
+        return _blsPubkey;
+    }
+
+    function blsSignature() external view returns (bytes32[6] memory) {
         return _blsSignature;
     }
 

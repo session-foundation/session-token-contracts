@@ -45,8 +45,8 @@ contract ServiceNodeContributionEchidnaTest {
     ServiceNodeContribution                public snContribution;
     IServiceNodeRewards.ServiceNodeParams  public snParams;
     address                                public snOperator;
-    BN256G1.G1Point                        public blsPubkey;
-    IServiceNodeRewards.BLSSignatureParams public blsSig;
+    bytes32[3]                             public blsPubkey;
+    bytes32[6]                             public blsSig;
 
     constructor() {
         snOperator = msg.sender;
@@ -58,14 +58,8 @@ contract ServiceNodeContributionEchidnaTest {
         snParams.serviceNodeSignature2 = 3;
         snParams.fee = 4;
 
-        blsPubkey.X = 5;
-        blsPubkey.Y = 6;
-
-        IServiceNodeRewards.BLSSignatureParams memory sig;
-        sig.sigs0 = 0;
-        sig.sigs1 = 1;
-        sig.sigs2 = 2;
-        sig.sigs3 = 3;
+        blsPubkey[0] = bytes32(uint256(5));
+        blsPubkey[1] = bytes32(uint256(6));
 
         IServiceNodeRewards.ReservedContributor[] memory reserved = new IServiceNodeRewards.ReservedContributor[](0);
         snContribution = new ServiceNodeContribution(
@@ -128,15 +122,16 @@ contract ServiceNodeContributionEchidnaTest {
             (snParams.fee == params.fee);
         assert(snParamsLockedIn);
 
-        (uint256 blsPKeyX, uint256 blsPKeyY) = snContribution.blsPubkey();
+        bytes32[3] memory contractBLSPubkey = snContribution.blsPubkey();
 
         bool result = address(snRewards) == address(snContribution.stakingRewardsContract()) &&
             STAKING_REQUIREMENT == snContribution.stakingRequirement() &&
             snRewards.maxContributors() == snContribution.maxContributors() &&
             snOperator == snContribution.operator() &&
             seshToken == snContribution.stakingRewardsContract().designatedToken() &&
-            blsPubkey.X == blsPKeyX &&
-            blsPubkey.Y == blsPKeyY &&
+            blsPubkey[0] == contractBLSPubkey[0] &&
+            blsPubkey[1] == contractBLSPubkey[1] &&
+            blsPubkey[2] == contractBLSPubkey[2] &&
             snParamsLockedIn;
         assert(result);
         return result;

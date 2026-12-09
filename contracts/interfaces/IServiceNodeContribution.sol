@@ -48,7 +48,7 @@ interface IServiceNodeContribution {
     event UpdateStakerBeneficiary       (address indexed staker, address newBeneficiary);
     event UpdateManualFinalize          (bool newValue);
     event UpdateFee                     (uint16 newFee);
-    event UpdatePubkeys                 (BN256G1.G1Point newBLSPubkey, uint256 newEd25519Pubkey);
+    event UpdatePubkeysV2               (bytes32[3] newBLSPubkey, uint256 newEd25519Pubkey);
     event UpdateReservedContributors    (IServiceNodeRewards.ReservedContributor[] newReservedContributors);
     event Reset                         ();
 
@@ -62,9 +62,9 @@ interface IServiceNodeContribution {
     function stakingRewardsContract()                external view returns (IServiceNodeRewards);
     function stakingRequirement()                    external view returns (uint256);
 
-    function blsPubkey()                             external view returns (uint256, uint256);
+    function blsPubkey()                             external view returns (bytes32[3] memory);
     function serviceNodeParams()                     external view returns (IServiceNodeRewards.ServiceNodeParams memory);
-    function blsSignature()                          external view returns (IServiceNodeRewards.BLSSignatureParams memory);
+    function blsSignature()                          external view returns (bytes32[6] memory);
 
     function operator()                              external view returns (address);
     function contributions(address)                  external view returns (uint256);
@@ -155,14 +155,14 @@ interface IServiceNodeContribution {
     /// This can only be called prior to the operator contributing funds to the
     /// contract or alternatively after they have called `reset`.
     ///
-    /// @param newBLSPubkey The new 64 byte BLS public key for the node.
-    /// @param newBLSSig The new 128 byte BLS proof-of-posession signature that proves
+    /// @param newBLSPubkey The new 96 byte BLS12-381 public key for the node.
+    /// @param newBLSSig The new 192 byte BLS12-381 proof-of-posession signature that proves
     /// the caller knows the secret component of `key`.
     /// @param ed25519Pubkey The new 32 byte Ed25519 public key for the node.
-    /// @param ed25519Sig0 First 32 byte component of the signature for the Ed25519 key.
-    /// @param ed25519Sig1 Second 32 byte component of the signature for the Ed25519 key.
-    function updatePubkeys(BN256G1.G1Point memory newBLSPubkey,
-                           IServiceNodeRewards.BLSSignatureParams memory newBLSSig,
+    /// @param ed25519Sig0 First 32 byte component of the "v2" signature for the Ed25519 key.
+    /// @param ed25519Sig1 Second 32 byte component of the "v2" signature for the Ed25519 key.
+    function updatePubkeys(bytes32[3] memory newBLSPubkey,
+                           bytes32[6] memory newBLSSig,
                            uint256 ed25519Pubkey,
                            uint256 ed25519Sig0,
                            uint256 ed25519Sig1) external;
@@ -246,8 +246,8 @@ interface IServiceNodeContribution {
     /// If the operator wishes to withhold their initial contribution, a `0`
     /// amount is accepted. When a `0` amount is specified, `beneficiary` is
     /// also ignored.
-    function resetUpdateAndContribute(BN256G1.G1Point memory key,
-                                      IServiceNodeRewards.BLSSignatureParams memory sig,
+    function resetUpdateAndContribute(bytes32[3] memory key,
+                                      bytes32[6] memory sig,
                                       IServiceNodeRewards.ServiceNodeParams memory params,
                                       IServiceNodeRewards.ReservedContributor[] memory reserved,
                                       bool _manualFinalize,

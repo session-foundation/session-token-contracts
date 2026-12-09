@@ -19,6 +19,21 @@ const BLS_NODES =
       sigs2: BigInt("0x2170a69f683f44baabf1c590e6c5863a0d30b84d50144cb2f8cc8cb105fad7e9"),
       sigs3: BigInt("0x0d9e3b16e83584504b5a597e98cfa76f9d7487878b6a03677beed56fe7a1ba39"),
     },
+    // The multi-contributor contract takes a BLS12-381 key and signature, which the mock rewards
+    // contract does not check.
+    bls381Pubkey: [
+      "0x28852e6bd8fc98305370c1636e35d3b1fe30cb5d79e5392b1238f18a1f60a1ed",
+      "0x1d0a9ed200fc6762ce53b42d6c9173a11c233a8e41d634ec7014c00ebb5ed4b0",
+      "0x27ceb4fb24b0cb43c55af0ce2f6463e6d14ec1c7f9edbad7c00fbb31a38e3d53",
+    ],
+    bls381Sig: [
+      "0x2386070cdd9a315241a8d351e2185addc042ad36aca524ad93a7862ac452b9a1",
+      "0x2170a69f683f44baabf1c590e6c5863a0d30b84d50144cb2f8cc8cb105fad7e9",
+      "0x0d9e3b16e83584504b5a597e98cfa76f9d7487878b6a03677beed56fe7a1ba39",
+      "0x28852e6bd8fc98305370c1636e35d3b1fe30cb5d79e5392b1238f18a1f60a1ed",
+      "0x1d0a9ed200fc6762ce53b42d6c9173a11c233a8e41d634ec7014c00ebb5ed4b0",
+      "0x27ceb4fb24b0cb43c55af0ce2f6463e6d14ec1c7f9edbad7c00fbb31a38e3d53",
+    ],
     snParams: {
       serviceNodePubkey: BigInt("0x3621a81c1ef05d48fc9be9dd590ab0869a70fa751e40d8fbebdb0d90e285dbd8"),
       serviceNodeSignature1: BigInt("0x9812e9d91f4e468c56f77fdbb6735b50c2c3590055efb38f26796a4630d4da42"),
@@ -244,8 +259,8 @@ describe("TokenVestingStaking Contract Tests", function () {
             // the min contribution.
             const node = BLS_NODES[0];
             const tx = await snContribFactory.connect(revoker)
-                                             .deploy(node.blsPubkey,
-                                                     node.blsSig,
+                                             .deploy(node.bls381Pubkey,
+                                                     node.bls381Sig,
                                                      node.snParams,
                                                      /*reserved*/ [],
                                                      false /*manualFinalize*/);
