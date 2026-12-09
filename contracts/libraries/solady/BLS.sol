@@ -112,6 +112,9 @@ library BLS {
     /// @dev The MapFpToG2 operation failed.
     error MapFp2ToG2Failed();
 
+    /// @dev The domain separation tag is longer than 255 bytes.
+    error DSTTooLong();
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                         OPERATIONS                         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -271,14 +274,16 @@ library BLS {
         }
     }
 
-    /// @dev Computes a point in G2 from a message.
-    function hashToG2(bytes memory message) internal view returns (G2Point memory result) {
+    /// @dev Computes a point in G2 from a message, with the domain separation tag `dst`.
+    function hashToG2(bytes memory message, bytes memory dst) internal view returns (G2Point memory result) {
+        if (dst.length > 255) revert DSTTooLong();
         assembly ("memory-safe") {
-            function dstPrime(o_, i_) -> _o {
+            function dstPrime(o_, i_, d_) -> _o {
                 mstore8(o_, i_) // 1.
-                mstore(add(o_, 0x01), "BLS_SIG_BLS12381G2_XMD:SHA-256_S") // 32.
-                mstore(add(o_, 0x21), "SWU_RO_NUL_\x2b") // 12.
-                _o := add(0x2d, o_)
+                let n := mload(d_)
+                mcopy(add(o_, 0x01), add(d_, 0x20), n) // DST.
+                mstore8(add(add(o_, 0x01), n), n) // 1.
+                _o := add(add(0x02, n), o_)
             }
 
             function sha2(data_, n_) -> _h {
@@ -315,15 +320,15 @@ library BLS {
             mcopy(add(0x40, s), add(0x20, message), mload(message))
             let o := add(add(0x40, s), mload(message))
             mstore(o, shl(240, 256))
-            let b0 := sha2(s, sub(dstPrime(add(0x02, o), 0), s))
+            let b0 := sha2(s, sub(dstPrime(add(0x02, o), 0, dst), s))
             mstore(0x20, b0)
             mstore(s, b0)
-            mstore(b, sha2(s, sub(dstPrime(add(0x20, s), 1), s)))
+            mstore(b, sha2(s, sub(dstPrime(add(0x20, s), 1, dst), s)))
             let j := b
             for { let i := 2 } 1 {} {
                 mstore(s, xor(b0, mload(j)))
                 j := add(j, 0x20)
-                mstore(j, sha2(s, sub(dstPrime(add(0x20, s), i), s)))
+                mstore(j, sha2(s, sub(dstPrime(add(0x20, s), i, dst), s)))
                 i := add(i, 1)
                 if eq(i, 9) { break }
             }
