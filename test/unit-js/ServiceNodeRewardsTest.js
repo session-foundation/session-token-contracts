@@ -6547,7 +6547,9 @@ describe("ServiceNodeRewards Contract Tests", function () {
                         "contributors": contrib_array,
                     });
                 }
-                let tx = await contract.seedPublicKeyList(seed_sns);
+                // Each batch needs about 21M gas, but hardhat sends a transaction that has no
+                // explicit gas limit with only 2^24 gas.
+                let tx = await contract.seedPublicKeyList(seed_sns, { gasLimit: 30_000_000 });
 
                 let receipt = await tx.wait();
                 totalgas += receipt.gasUsed;

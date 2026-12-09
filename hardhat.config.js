@@ -12,6 +12,12 @@ const eth_account = process.env.ETH_PRIVATE_KEY ? [process.env.ETH_PRIVATE_KEY] 
 /** @type import('hardhat/config').HardhatUserConfig */
 module.exports = {
   networks: {
+      hardhat: {
+         // Prague is the first hardfork with the EIP-2537 BLS12-381 precompiles.  Osaka is not
+         // used because it caps a transaction at 2^24 gas (EIP-7825), while Arbitrum One allows
+         // 32M gas per transaction.
+         hardfork: "prague",
+      },
       arbitrum: {
          url: "https://arb1.arbitrum.io/rpc",
          chainId: 42161,
@@ -36,6 +42,9 @@ module.exports = {
   solidity: {
     version: '0.8.30',
     settings: {
+      // The contracts use the EIP-2537 precompiles, which Arbitrum One has had since ArbOS 50;
+      // the Cancun opcodes (MCOPY and PUSH0 among them) have been available since ArbOS 20.
+      evmVersion: 'cancun',
       optimizer: {
         enabled: true,
         runs: 1,
