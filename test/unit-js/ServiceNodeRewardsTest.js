@@ -35,7 +35,7 @@ describe("ServiceNodeRewards Contract Tests", function () {
         // Get signers
         [owner, foundationPool] = await ethers.getSigners();
 
-        ServiceNodeRewardsMaster = await ethers.getContractFactory("ServiceNodeRewards");
+        ServiceNodeRewardsMaster = await ethers.getContractFactory("contracts/ServiceNodeRewards.sol:ServiceNodeRewards");
         serviceNodeRewards = await upgrades.deployProxy(ServiceNodeRewardsMaster, 
             [ await mockERC20.getAddress(),              // token address
             await foundationPool.getAddress(),         // foundation pool address

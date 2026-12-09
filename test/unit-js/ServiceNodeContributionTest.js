@@ -136,7 +136,7 @@ describe("ServiceNodeContribution Contract Tests", function () {
     before(async function () {
         seshTokenContractFactory      = await ethers.getContractFactory("MockERC20");
         snRewardsContractFactory      = await ethers.getContractFactory("MockServiceNodeRewards");
-        snContributionContractFactory = await ethers.getContractFactory("ServiceNodeContributionFactory");
+        snContributionContractFactory = await ethers.getContractFactory("contracts/ServiceNodeContributionFactory.sol:ServiceNodeContributionFactory");
 
         const [owner, operator] = await ethers.getSigners();
     });
@@ -190,7 +190,7 @@ describe("ServiceNodeContribution Contract Tests", function () {
 
             // NOTE: Get deployed contract address
             snContributionAddress = event.args[0]; // This should be the address of the newly deployed contract
-            snContribution        = await ethers.getContractAt("ServiceNodeContribution", snContributionAddress);
+            snContribution        = await ethers.getContractAt("contracts/ServiceNodeContribution.sol:ServiceNodeContribution", snContributionAddress);
         });
 
          describe("Minimum contribution tests", function () {
@@ -936,7 +936,7 @@ describe("ServiceNodeContribution Contract Tests", function () {
             const receipt = await tx.wait();
             const event = getContractEvent(receipt.logs, "NewServiceNodeContributionContract");
             snContributionAddress = event.args[0];
-            snContribution = await ethers.getContractAt("ServiceNodeContribution", snContributionAddress);
+            snContribution = await ethers.getContractAt("contracts/ServiceNodeContribution.sol:ServiceNodeContribution", snContributionAddress);
 
             ownerContribution = await snContribution.minimumContribution();
             await seshToken.transfer(snOperator, TEST_AMNT);
@@ -1084,7 +1084,7 @@ describe("ServiceNodeContribution Contract Tests", function () {
             const receipt         = await tx.wait();
             const event           = getContractEvent(receipt.logs, "NewServiceNodeContributionContract");
             snContributionAddress = event.args[0];
-            snContribution        = await ethers.getContractAt("ServiceNodeContribution", snContributionAddress);
+            snContribution        = await ethers.getContractAt("contracts/ServiceNodeContribution.sol:ServiceNodeContribution", snContributionAddress);
 
             await seshToken.transfer(snOperator, TEST_AMNT);
             await seshToken.connect(snOperator).approve(snContributionAddress, ownerContribution);
@@ -1283,7 +1283,7 @@ describe("ServiceNodeContribution Contract Tests", function () {
             const receipt = await tx.wait();
             const event = getContractEvent(receipt.logs, "NewServiceNodeContributionContract");
             const snContributionAddress = event.args[0];
-            snContribution = await ethers.getContractAt("ServiceNodeContribution", snContributionAddress);
+            snContribution = await ethers.getContractAt("contracts/ServiceNodeContribution.sol:ServiceNodeContribution", snContributionAddress);
 
             // Contribute operator funds
             const minContribution = await snContribution.minimumContribution();

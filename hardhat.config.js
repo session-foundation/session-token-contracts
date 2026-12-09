@@ -73,6 +73,9 @@ module.exports = {
   diamondAbi: {
     name: "ServiceNodeRewardsCombined",
     include: ["ServiceNodeRewards", "IERC20"],
+    // The legacy contracts are copies of the pre-BLS12-381 contracts that exist only for upgrade
+    // tests, and must not add their ABI to the deployed contract's.
+    exclude: ["contracts/test/legacy/"],
     strict: false,
   },
   paths: {

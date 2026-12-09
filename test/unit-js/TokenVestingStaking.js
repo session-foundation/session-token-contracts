@@ -70,7 +70,7 @@ describe("TokenVestingStaking Contract Tests", function () {
         mockServiceNodeRewards = await MockServiceNodeRewards.deploy(mockERC20, STAKING_TEST_AMNT);
 
         // Deploy ServiceNodeContributionFactory
-        ServiceNodeContributionFactory = await ethers.getContractFactory("ServiceNodeContributionFactory");
+        ServiceNodeContributionFactory = await ethers.getContractFactory("contracts/ServiceNodeContributionFactory.sol:ServiceNodeContributionFactory");
         snContribFactory               = await upgrades.deployProxy(ServiceNodeContributionFactory,
                                                                     [await mockServiceNodeRewards.getAddress()]);
 
@@ -252,7 +252,7 @@ describe("TokenVestingStaking Contract Tests", function () {
             const receipt                  = await tx.wait();
             const event                    = getContractEvent(receipt.logs, "NewServiceNodeContributionContract");
             const snContribContractAddress = event.args[0];
-            snContribContract              = await ethers.getContractAt("ServiceNodeContribution", snContribContractAddress);
+            snContribContract              = await ethers.getContractAt("contracts/ServiceNodeContribution.sol:ServiceNodeContribution", snContribContractAddress);
 
             // NOTE: Operator funds 25% stake
             revokerContribAmount = await snContribContract.minimumContribution();
