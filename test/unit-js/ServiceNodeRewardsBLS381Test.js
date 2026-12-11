@@ -620,6 +620,14 @@ describe("ServiceNodeRewards BLS12-381", function () {
                 await expect(update(nodes.slice(0, THRESHOLD))).to.emit(rewards, "RewardsBalanceUpdated");
             });
 
+            it("counts no signers when more non-signers are listed than there are nodes", async function () {
+                const ids = [...Array(NODE_COUNT + 1).keys()].map((i) => i + 1);
+                const signature = networkSignature(nodes, [], await rewardMessage(recipient.address, amount), bls.REWARD_DST);
+                await expect(rewards[BLS381.updateRewardsBalance](recipient.address, amount, signature, ids))
+                    .to.be.revertedWithCustomError(rewards, "InsufficientBLSSignatures")
+                    .withArgs(0, NODE_COUNT - THRESHOLD);
+            });
+
             it("rejects a non-signer listed twice", async function () {
                 const nonSigners = [nodes[0]];
                 await expect(update(nonSigners, [nodes[0].id, nodes[0].id])).to.be.revertedWithCustomError(

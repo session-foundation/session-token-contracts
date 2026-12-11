@@ -180,10 +180,11 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
 
     function _requireEnoughSigners(uint256 numberOfNonSigningServiceNodes) private view {
         if (numberOfNonSigningServiceNodes > blsNonSignerThreshold) {
-            revert InsufficientBLSSignatures(
-                totalNodes - numberOfNonSigningServiceNodes,
-                totalNodes - blsNonSignerThreshold
-            );
+            // A caller can list more non-signers than there are nodes.
+            uint256 signers = numberOfNonSigningServiceNodes > totalNodes
+                ? 0
+                : totalNodes - numberOfNonSigningServiceNodes;
+            revert InsufficientBLSSignatures(signers, totalNodes - blsNonSignerThreshold);
         }
     }
 

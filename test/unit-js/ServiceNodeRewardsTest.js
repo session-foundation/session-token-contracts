@@ -1,6 +1,7 @@
 const { expect } = require("chai");
 const { ethers, upgrades } = require("hardhat");
 const { deployRewardsProxy } = require("./util.js");
+const setup = require("./rewardsSetup.js");
 
 async function verifySeedData(contractSN, seedEntry) {
     expect(contractSN.blsPubkey[0]).to.equal(BigInt(seedEntry.blsPubkey.X));
@@ -6689,6 +6690,19 @@ describe("ServiceNodeRewards Contract Tests", function () {
                 get_stakes(25, 76))).to.be.revertedWithCustomError(serviceNodeRewards, "ContributionTotalMismatch");
         });
 
+    });
+
+    describe("Counting signers", function () {
+        it("counts no signers when more non-signers are listed than there are nodes", async function () {
+            await setup.seedNodes(serviceNodeRewards, owner.address, [0, 1, 2, 3]);
+            await serviceNodeRewards.start();
+            const sig = { sigs0: 1, sigs1: 2, sigs2: 3, sigs3: 4 };
+            const update = "updateRewardsBalance(address,uint256,(uint256,uint256,uint256,uint256),uint64[])";
+            // 4 nodes allow one non-signer, so 3 signers are required.
+            await expect(serviceNodeRewards[update](owner.address, 1, sig, [1, 2, 3, 4, 5]))
+                .to.be.revertedWithCustomError(serviceNodeRewards, "InsufficientBLSSignatures")
+                .withArgs(0, 3);
+        });
     });
 
     describe("Rederiving the aggregate public key", function () {
