@@ -265,7 +265,7 @@ describe("TokenVestingStaking Contract Tests", function () {
                                                      /*reserved*/ [],
                                                      false /*manualFinalize*/);
             const receipt                  = await tx.wait();
-            const event                    = getContractEvent(receipt.logs, "NewServiceNodeContributionContract");
+            const event                    = getContractEvent(receipt.logs, "NewServiceNodeContributionContractV2");
             const snContribContractAddress = event.args[0];
             snContribContract              = await ethers.getContractAt("contracts/ServiceNodeContribution.sol:ServiceNodeContribution", snContribContractAddress);
 

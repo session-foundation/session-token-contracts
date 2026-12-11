@@ -67,6 +67,7 @@ interface IServiceNodeContribution {
     function blsSignature()                          external view returns (bytes32[6] memory);
 
     function operator()                              external view returns (address);
+    function admin()                                 external view returns (address);
     function contributions(address)                  external view returns (uint256);
     function contributionTimestamp(address)          external view returns (uint256);
     function contributorAddresses(uint256)           external view returns (IServiceNodeRewards.Staker memory);
@@ -102,8 +103,12 @@ interface IServiceNodeContribution {
     error FirstReservedContributorMustBeOperator       (uint256 index, address operator);
 
     /// @notice A wallet has attempted an operation only permitted by the
-    /// operator
-    error OnlyOperatorIsAuthorised                     (address addr, address operator);
+    /// admin
+    error OnlyAdminIsAuthorised                        (address addr, address admin);
+
+    /// @notice A wallet has attempted `resetUpdateAndContribute`, which is only
+    /// permitted to an address that is both the admin and the operator
+    error OnlyAdminOperatorIsAuthorised                (address addr, address admin, address operator);
     error MaxContributorsExceeded                      (uint256 maxContributors);
     error RescueBalanceIsEmpty                         (address token);
     error RescueNotPossible                            (Status status);
@@ -141,19 +146,21 @@ interface IServiceNodeContribution {
     /// @notice Update the flag that allows or disallows the contract from
     /// automatically finalizing the contract when the staking requirement is met.
     ///
-    /// This can be called at any point of the contract's lifetime.
+    /// Only the admin may call this.  It can be called at any point of the
+    /// contract's lifetime.
     function updateManualFinalize(bool value) external;
 
     /// @notice Update the node fee held in this contract.
     ///
-    /// This can only be called prior to the operator contributing funds to the
-    /// contract or alternatively after they have called `reset`.
+    /// Only the admin may call this, and only prior to the operator
+    /// contributing funds to the contract or alternatively after `reset`.
     function updateFee(uint16 fee) external;
 
     /// @notice Update the public keys and their proofs held in the contract.
     ///
-    /// This can only be called prior to the operator contributing funds to the
-    /// contract or alternatively after they have called `reset`.
+    /// Only the admin may call this, and only prior to the operator
+    /// contributing funds to the contract or alternatively after `reset`.  The
+    /// proof of possession must name the operator.
     ///
     /// @param newBLSPubkey The new 96 byte BLS12-381 public key for the node.
     /// @param newBLSSig The new 192 byte BLS12-381 proof-of-posession signature that proves
@@ -169,8 +176,8 @@ interface IServiceNodeContribution {
 
     /// @notice Update the reservation slots for contributors held in this contract.
     ///
-    /// This can only be called prior to the operator contributing funds to the
-    /// contract or alternatively after they have called `reset`.
+    /// Only the admin may call this, and only prior to the operator
+    /// contributing funds to the contract or alternatively after `reset`.
     ///
     /// The list of reservations can be empty which will reset the contract,
     /// deleting any reservation data that is currently held. The list cannot
@@ -215,13 +222,14 @@ interface IServiceNodeContribution {
     function contributeFunds(uint256 amount, address beneficiary) external;
 
     /// @notice Activate the node by transferring the registration details and
-    /// tokens to the `stakingRewardsContract`.
+    /// tokens to the `stakingRewardsContract`.  Only the admin may call this.
     ///
     /// After finalisation the contract can be reused by invoking `reset`.
     function finalize() external;
 
     /// @notice Reset the contract allowing it to be reused to re-register the
     /// pre-existing node by refunding and removing all stored contributions.
+    /// Only the admin may call this.
     ///
     /// This function can be called any point in the lifetime of the contract to
     /// bring it to its initial state. Node parameters (Ed25519 key, sig, fee)
@@ -230,7 +238,27 @@ interface IServiceNodeContribution {
     function reset() external;
 
     /// @notice Helper function that invokes a reset and updates all possible
-    /// parameters for the registration.
+    /// parameters for the registration.  Only the admin may call this.
+    ///
+    /// This function is equivalent to calling in sequence:
+    ///
+    ///   - `reset`
+    ///   - `updatePubkeys`
+    ///   - `updateFee`
+    ///   - `updateReservedContributors`
+    ///   - `updateManualFinalize`
+    ///
+    /// If reserved contributors are not desired, an empty array is accepted.
+    function resetUpdate(bytes32[3] memory key,
+                         bytes32[6] memory sig,
+                         IServiceNodeRewards.ServiceNodeParams memory params,
+                         IServiceNodeRewards.ReservedContributor[] memory reserved,
+                         bool _manualFinalize) external;
+
+    /// @notice Helper function that invokes `resetUpdate` and then contributes
+    /// the operator's funds.  The caller must be both the admin and the
+    /// operator, so this is only usable when they are the same address, as
+    /// they are for a contract created with the factory's `deploy`.
     ///
     /// This function is equivalent to calling in sequence:
     ///
@@ -255,8 +283,8 @@ interface IServiceNodeContribution {
                                       uint256 amount) external;
 
 
-    /// @notice Function to allow owner to rescue any ERC20 tokens sent to the
-    /// contract after it has been finalized.
+    /// @notice Function to allow the admin to rescue any ERC20 tokens sent to
+    /// the contract after it has been finalized, paying them to the admin.
     ///
     /// @dev Rescue is only allowed when finalized or no contribution has been
     /// made to the contract so any token balance from contributors are either
@@ -267,7 +295,8 @@ interface IServiceNodeContribution {
     function rescueERC20(address tokenAddress) external;
 
     /// @notice Allows the contributor or operator to withdraw their contribution
-    /// from the contract.
+    /// from the contract.  When the operator calls this, the contract is reset
+    /// and every contributor is refunded.
     ///
     /// After finalization, the registration is transferred to the
     /// `stakingRewardsContract` and withdrawal by or the operator contributors

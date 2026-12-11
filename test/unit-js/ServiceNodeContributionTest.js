@@ -170,7 +170,7 @@ describe("ServiceNodeContribution Contract Tests", function () {
                                                   node.blsSig,
                                                   node.snParams,
                                                   node.reserved,
-                                                  false /*manualFinalize*/)).to.emit(snContributionFactory, 'NewServiceNodeContributionContract');
+                                                  false /*manualFinalize*/)).to.emit(snContributionFactory, 'NewServiceNodeContributionContractV2');
     });
 
     describe("Deploy a contribution contract", function () {
@@ -192,7 +192,7 @@ describe("ServiceNodeContribution Contract Tests", function () {
 
             // NOTE: Get TX logs to determine contract address
             const receipt                  = await tx.wait();
-            const event                    = getContractEvent(receipt.logs, "NewServiceNodeContributionContract");
+            const event                    = getContractEvent(receipt.logs, "NewServiceNodeContributionContractV2");
 
             expect(event).not.to.be.undefined;
 
@@ -942,7 +942,7 @@ describe("ServiceNodeContribution Contract Tests", function () {
                                                         false /*manualFinalize*/);
 
             const receipt = await tx.wait();
-            const event = getContractEvent(receipt.logs, "NewServiceNodeContributionContract");
+            const event = getContractEvent(receipt.logs, "NewServiceNodeContributionContractV2");
             snContributionAddress = event.args[0];
             snContribution = await ethers.getContractAt("contracts/ServiceNodeContribution.sol:ServiceNodeContribution", snContributionAddress);
 
@@ -1090,7 +1090,7 @@ describe("ServiceNodeContribution Contract Tests", function () {
                                                           false /*manualFinalize*/);
 
             const receipt         = await tx.wait();
-            const event           = getContractEvent(receipt.logs, "NewServiceNodeContributionContract");
+            const event           = getContractEvent(receipt.logs, "NewServiceNodeContributionContractV2");
             snContributionAddress = event.args[0];
             snContribution        = await ethers.getContractAt("contracts/ServiceNodeContribution.sol:ServiceNodeContribution", snContributionAddress);
 
@@ -1289,7 +1289,7 @@ describe("ServiceNodeContribution Contract Tests", function () {
                                                           false /*manualFinalize*/);
 
             const receipt = await tx.wait();
-            const event = getContractEvent(receipt.logs, "NewServiceNodeContributionContract");
+            const event = getContractEvent(receipt.logs, "NewServiceNodeContributionContractV2");
             const snContributionAddress = event.args[0];
             snContribution = await ethers.getContractAt("contracts/ServiceNodeContribution.sol:ServiceNodeContribution", snContributionAddress);
 

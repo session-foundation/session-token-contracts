@@ -27,7 +27,8 @@ describe("Multi-contributor contracts and the switch to BLS12-381", function () 
         const receipt = await tx.wait();
         const event = receipt.logs
             .map((log) => factoryContract.interface.parseLog(log))
-            .find((e) => e && e.name === "NewServiceNodeContributionContract");
+            // The deployed factory emits the first version of the event and the upgraded one V2.
+            .find((e) => e && e.name.startsWith("NewServiceNodeContributionContract"));
         return ethers.getContractAt(contractName, event.args[0]);
     }
 

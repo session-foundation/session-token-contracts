@@ -70,6 +70,7 @@ contract ServiceNodeContributionEchidnaTest {
             /*serviceNodeParams*/ snParams,
             /*reserved*/          reserved,
             /*operator*/          snOperator,
+            /*admin*/             snOperator,
             /*manualFinalize*/    false
         );
 

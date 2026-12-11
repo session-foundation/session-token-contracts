@@ -18,7 +18,19 @@ contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeabl
     mapping(address => bool) public deployedContracts;
 
     // Events
-    event NewServiceNodeContributionContract(address indexed contributorContract, uint256 serviceNodePubkey, address operator);
+    /// @notice A multi-contrib contract was created.  `admin` is the account
+    /// that created it and configures it, and `operator` the account that runs
+    /// the node; they are the same for a contract created with `deploy`.
+    event NewServiceNodeContributionContractV2(
+        address indexed contributorContract,
+        uint256 serviceNodePubkey,
+        address indexed operator,
+        address indexed admin
+    );
+
+    // Errors
+    /// @notice `deployFor` was given the zero address as the operator.
+    error OperatorIsZeroAddress();
 
     function initialize(address _stakingRewardsContract) public initializer {
         stakingRewardsContract = IServiceNodeRewards(_stakingRewardsContract);
@@ -26,16 +38,40 @@ contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeabl
         __Pausable_init();
     }
 
-    /// @notice Create a new multi-contrib contract, tracked by this factory.
-    /// The contract holds a BLS12-381 key and proof of possession, so this
-    /// reverts until the rewards contract has switched to BLS12-381 signatures.
+    /// @notice Create a new multi-contrib contract, tracked by this factory,
+    /// whose operator and admin are both the caller.  This is `deployFor` with
+    /// the caller as the operator.
     /// @return result The address of the new multi-contrib contract
     function deploy(bytes32[3] calldata key,
                     bytes32[6] calldata sig,
                     IServiceNodeRewards.ServiceNodeParams calldata params,
                     IServiceNodeRewards.ReservedContributor[] calldata reserved,
                     bool manualFinalize
-    ) external whenNotPaused returns (address result) {
+    ) external returns (address result) {
+        result = deployFor(msg.sender, key, sig, params, reserved, manualFinalize);
+    }
+
+    /// @notice Create a new multi-contrib contract, tracked by this factory,
+    /// whose operator is `operator` and whose admin is the caller.  Anyone may
+    /// call this, naming any operator: the operator still has to make the
+    /// first contribution itself, and can always withdraw before finalisation.
+    /// This lets the controller of a token vesting contract create a contract
+    /// that the vesting contract operates, which it cannot do itself.
+    ///
+    /// The contract holds a BLS12-381 key and proof of possession, which must
+    /// name `operator`, so this reverts until the rewards contract has switched
+    /// to BLS12-381 signatures.
+    /// @return result The address of the new multi-contrib contract
+    function deployFor(address operator,
+                       bytes32[3] calldata key,
+                       bytes32[6] calldata sig,
+                       IServiceNodeRewards.ServiceNodeParams calldata params,
+                       IServiceNodeRewards.ReservedContributor[] calldata reserved,
+                       bool manualFinalize
+    ) public whenNotPaused returns (address result) {
+        if (operator == address(0))
+            revert OperatorIsZeroAddress();
+
         ServiceNodeContribution newContract = new ServiceNodeContribution(
             address(stakingRewardsContract),
             stakingRewardsContract.maxContributors(),
@@ -43,14 +79,14 @@ contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeabl
             sig,
             params,
             reserved,
+            operator,
             msg.sender,
             manualFinalize
         );
 
         result = address(newContract);
         deployedContracts[result] = true;
-        emit NewServiceNodeContributionContract(result, params.serviceNodePubkey, msg.sender);
-        return result;
+        emit NewServiceNodeContributionContractV2(result, params.serviceNodePubkey, operator, msg.sender);
     }
 
     /// @notice Pause to prevent new multi-contrib contracts being deployed
