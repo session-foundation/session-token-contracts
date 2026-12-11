@@ -6690,4 +6690,29 @@ describe("ServiceNodeRewards Contract Tests", function () {
         });
 
     });
+
+    describe("Rederiving the aggregate public key", function () {
+        // The storage slots of `_aggregatePubkey`'s X and Y in the contract's storage layout.
+        const AGGREGATE_X_SLOT = 19;
+        const AGGREGATE_Y_SLOT = 20;
+
+        it("resets a stale aggregate when there are no nodes", async function () {
+            // A stale aggregate cannot arise through the contract's functions, which keep it in step
+            // with the node list, so this writes one, the G1 generator, directly into storage.
+            const address = await serviceNodeRewards.getAddress();
+            for (const [slot, value] of [[AGGREGATE_X_SLOT, 1], [AGGREGATE_Y_SLOT, 2]]) {
+                await network.provider.send("hardhat_setStorageAt", [
+                    address,
+                    ethers.toQuantity(slot),
+                    ethers.toBeHex(value, 32),
+                ]);
+            }
+            expect(await serviceNodeRewards.aggregatePubkey()).to.deep.equal([1n, 2n]);
+            expect(await serviceNodeRewards.totalNodes()).to.equal(0);
+
+            await (await serviceNodeRewards.rederiveTotalNodesAndAggregatePubkey()).wait();
+            expect(await serviceNodeRewards.aggregatePubkey()).to.deep.equal([0n, 0n]);
+            expect(await serviceNodeRewards.totalNodes()).to.equal(0);
+        });
+    });
 });

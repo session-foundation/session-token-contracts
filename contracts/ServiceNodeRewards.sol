@@ -1265,6 +1265,9 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
             return;
         }
         totalNodes = 0;
+        // The loop below assigns the aggregate only if there is a node, so an empty list must leave
+        // it as the point at infinity.
+        delete _aggregatePubkey;
         uint64 currentNode = _serviceNodes[LIST_SENTINEL].next;
         while (currentNode != LIST_SENTINEL) {
             ServiceNode storage sn = _serviceNodes[currentNode];
