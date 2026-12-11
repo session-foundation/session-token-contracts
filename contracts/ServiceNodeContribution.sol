@@ -298,7 +298,7 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
             revert RewardsContractMaxContributorsChanged(maxContributors, stakingRewardsContract.maxContributors());
 
         if (stakingRequirement != stakingRewardsContract.stakingRequirement())
-            revert RewardsContractMaxContributorsChanged(stakingRequirement, stakingRewardsContract.stakingRequirement());
+            revert RewardsContractStakingRequirementChanged(stakingRequirement, stakingRewardsContract.stakingRequirement());
 
         // NOTE: Handle operator contribution, initially the operator must contribute to open the
         // contract up to public/reserved contributions.

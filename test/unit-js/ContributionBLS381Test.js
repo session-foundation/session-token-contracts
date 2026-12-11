@@ -175,6 +175,18 @@ describe("Multi-contributor contracts and the switch to BLS12-381", function () 
             expect(await token.balanceOf(await rewards.getAddress())).to.equal(setup.STAKING_REQUIREMENT);
         });
 
+        it("names a changed staking requirement when it rejects a contribution", async function () {
+            await setup.switchToBLS381(rewards, []);
+            const node = setup.testNode(14);
+            const contract = await deployContract(factory, CONTRIBUTION, bls.pubkeyWords(bls.publicKey(node.bls381Sk)), popFor(node), node, false);
+            await (await contribute(contract, operator, OPERATOR_SHARE)).wait();
+            const changed = setup.STAKING_REQUIREMENT + 1n;
+            await (await rewards.setStakingRequirement(changed)).wait();
+            await expect(contribute(contract, alice, OPERATOR_SHARE))
+                .to.be.revertedWithCustomError(contract, "RewardsContractStakingRequirementChanged")
+                .withArgs(setup.STAKING_REQUIREMENT, changed);
+        });
+
         it("creates a contract whose keys can be replaced with another valid proof of possession", async function () {
             await setup.switchToBLS381(rewards, []);
             const first = setup.testNode(12);
