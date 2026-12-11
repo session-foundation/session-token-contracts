@@ -6692,6 +6692,41 @@ describe("ServiceNodeRewards Contract Tests", function () {
 
     });
 
+    describe("The point at infinity as a BN254 key or signature", function () {
+        const update = "updateRewardsBalance(address,uint256,(uint256,uint256,uint256,uint256),uint64[])";
+        const validate =
+            "validateProofOfPossession((uint256,uint256),(uint256,uint256,uint256,uint256),address,uint256)";
+        const exit = "exitBLSPublicKeyWithSignature((uint256,uint256),uint256,(uint256,uint256,uint256,uint256),uint64[])";
+        const liquidate =
+            "liquidateBLSPublicKeyWithSignature((uint256,uint256),uint256,(uint256,uint256,uint256,uint256),uint64[])";
+        const infinitySignature = { sigs0: 0, sigs1: 0, sigs2: 0, sigs3: 0 };
+        const infinityKey = { X: 0, Y: 0 };
+
+        beforeEach(async function () {
+            await serviceNodeRewards.start();
+        });
+
+        it("rejects an all-zero signature of a reward update when there are no nodes", async function () {
+            expect(await serviceNodeRewards.totalNodes()).to.equal(0);
+            await expect(serviceNodeRewards[update](owner.address, 1, infinitySignature, []))
+                .to.be.revertedWithCustomError(serviceNodeRewards, "InvalidBLSSignature")
+                .withArgs([0, 0]);
+        });
+
+        it("rejects an all-zero proof of possession of the zero key", async function () {
+            await expect(
+                serviceNodeRewards[validate](infinityKey, infinitySignature, owner.address, 1),
+            ).to.be.revertedWithCustomError(serviceNodeRewards, "InvalidBLSProofOfPossession");
+        });
+
+        it("cannot reach a signed exit or liquidation when there are no nodes", async function () {
+            for (const fn of [exit, liquidate]) {
+                await expect(serviceNodeRewards[fn](infinityKey, 0, infinitySignature, []))
+                    .to.be.revertedWithCustomError(serviceNodeRewards, "BLSPubkeyDoesNotExist");
+            }
+        });
+    });
+
     describe("Counting signers", function () {
         it("counts no signers when more non-signers are listed than there are nodes", async function () {
             await setup.seedNodes(serviceNodeRewards, owner.address, [0, 1, 2, 3]);

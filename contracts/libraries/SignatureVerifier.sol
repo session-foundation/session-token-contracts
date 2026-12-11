@@ -13,7 +13,9 @@ import "./Pairing.sol";
 library SignatureVerifier {
     /// @notice Returns whether `signature` is a valid BN254 signature of `message` by `pubkey`,
     /// with `message` hashed to G2 under `hashToG2Tag`.  This is the check that the rewards contract
-    /// applies both to a proof of possession and to an aggregate signature from the network.
+    /// applies both to a proof of possession and to an aggregate signature from the network.  A
+    /// signature that is the point at infinity is not valid, and neither is any signature for a
+    /// public key that is the point at infinity.
     /// @dev Reverts with "Invalid Signature" if the pairing precompile fails.
     function verifyBN254(
         BN256G1.G1Point memory pubkey,
@@ -21,6 +23,10 @@ library SignatureVerifier {
         bytes memory message,
         bytes32 hashToG2Tag
     ) public returns (bool) {
+        // The pairing check holds for an infinite signature of any message by an infinite key, which
+        // is the aggregate key of a contract with no nodes.
+        if ((pubkey.X | pubkey.Y) == 0) return false;
+        if ((signature.sigs0 | signature.sigs1 | signature.sigs2 | signature.sigs3) == 0) return false;
         BN256G2.G2Point memory messagePoint = BN256G2.hashToG2(message, hashToG2Tag);
         BN256G2.G2Point memory signaturePoint = BN256G2.G2Point(
             [signature.sigs1, signature.sigs0],
