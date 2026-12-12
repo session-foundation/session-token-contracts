@@ -9,6 +9,13 @@ const arb_sepolia_account = process.env.ARB_SEPOLIA_PRIVATE_KEY ? [process.env.A
 const arb_account = process.env.ARB_PRIVATE_KEY ? [process.env.ARB_PRIVATE_KEY] : [];
 const eth_account = process.env.ETH_PRIVATE_KEY ? [process.env.ETH_PRIVATE_KEY] : [];
 
+function requiredNumber(name) {
+  const value = Number(process.env[name]);
+  if (!Number.isInteger(value) || value <= 0)
+    throw new Error(`${name} must be set to a positive integer when FORK_URL is set`);
+  return value;
+}
+
 /** @type import('hardhat/config').HardhatUserConfig */
 module.exports = {
   networks: {
@@ -17,6 +24,17 @@ module.exports = {
          // used because it caps a transaction at 2^24 gas (EIP-7825), while Arbitrum One allows
          // 32M gas per transaction.
          hardfork: "prague",
+         // Setting FORK_URL makes the in-process network a fork of a real network, for upgrade dry
+         // runs and rehearsals.  It takes the real network's chain ID, because signed messages
+         // include it, and a pinned block, so that the fork's state is fixed and cached.
+         ...(process.env.FORK_URL && {
+            chainId: requiredNumber("FORK_CHAIN_ID"),
+            forking: {
+               url: process.env.FORK_URL,
+               blockNumber: requiredNumber("FORK_BLOCK"),
+               httpHeaders: { "User-Agent": "eth-sn-contracts-fork" },
+            },
+         }),
       },
       arbitrum: {
          url: "https://arb1.arbitrum.io/rpc",
