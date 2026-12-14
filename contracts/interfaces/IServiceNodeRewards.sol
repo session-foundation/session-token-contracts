@@ -129,12 +129,6 @@ interface IServiceNodeRewards {
         ServiceNodeParams memory serviceNodeParams,
         Contributor[] memory contributors
     ) external;
-    function addBLSPublicKeyNewToken(
-        BN256G1.G1Point memory blsPubkey,
-        BLSSignatureParams memory blsSignature,
-        ServiceNodeParams memory serviceNodeParams,
-        Contributor[] memory contributors
-    ) external;
     function addBLSPublicKey(
         bytes32[3] calldata blsPubkey,
         bytes32[6] calldata blsSignature,

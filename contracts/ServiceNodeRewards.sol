@@ -319,14 +319,6 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         ServiceNodeParams serviceNode,
         Contributor[] contributors
     );
-    // A node staked in `newToken` with a BN254 key
-    event NewServiceNodeV3(
-        uint64 indexed serviceNodeID,
-        address initiator,
-        BN256G1.G1Point pubkey,
-        ServiceNodeParams serviceNode,
-        Contributor[] contributors
-    );
     event RewardsBalanceUpdated(address indexed recipientAddress, IERC20 indexed token, uint256 amount, uint256 previousBalance);
     event RewardsClaimed(address indexed recipientAddress, IERC20 indexed token, uint256 amount);
     event BLSNonSignerThresholdMaxUpdated(uint256 newMax);
@@ -734,35 +726,16 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     /// as a solo node with the beneficiary set to the current interacting
     /// wallet.
     ///
-    /// Once `newToken` is set, only grandfathered nodes can stake SESH.
+    /// Once `newToken` is set, only grandfathered nodes can stake SESH.  A node can only stake
+    /// `newToken` with a BLS12-381 key, after the switch to BLS12-381 signatures.
     function addBLSPublicKey(
         BN256G1.G1Point memory blsPubkey,
         BLSSignatureParams memory blsSignature,
         ServiceNodeParams memory serviceNodeParams,
         Contributor[] memory contributors
     ) external whenBN254 whenNotPaused whenStarted {
-        _addBLSPublicKey(blsPubkey, blsSignature, serviceNodeParams, contributors, false);
-    }
-
-    /// @notice As `addBLSPublicKey`, staking `newTokenStakingRequirement` of `newToken`.
-    function addBLSPublicKeyNewToken(
-        BN256G1.G1Point memory blsPubkey,
-        BLSSignatureParams memory blsSignature,
-        ServiceNodeParams memory serviceNodeParams,
-        Contributor[] memory contributors
-    ) external whenBN254 whenNotPaused whenStarted {
-        _addBLSPublicKey(blsPubkey, blsSignature, serviceNodeParams, contributors, true);
-    }
-
-    function _addBLSPublicKey(
-        BN256G1.G1Point memory blsPubkey,
-        BLSSignatureParams memory blsSignature,
-        ServiceNodeParams memory serviceNodeParams,
-        Contributor[] memory contributors,
-        bool inNewToken
-    ) private {
         (IERC20 token, uint256 requirement, Contributor[] memory stakers) =
-            _registration(serviceNodeParams, contributors, inNewToken);
+            _registration(serviceNodeParams, contributors, false);
 
         uint64 serviceNodeID = serviceNodeIDs[BN256G1.getKeyForG1Point(blsPubkey)];
         if (serviceNodeID != 0)
@@ -795,11 +768,8 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         _validateProofOfPossession(blsPubkey, blsSignature, operator, serviceNodeParams.serviceNodePubkey);
 
         (uint64 allocID, ServiceNode storage sn) = serviceNodeAdd(blsPubkey, serviceNodeParams.serviceNodePubkey);
-        _initRegisteredServiceNode(allocID, sn, stakers, token, requirement, inNewToken);
-        if (inNewToken)
-            emit NewServiceNodeV3(allocID, msg.sender, blsPubkey, serviceNodeParams, stakers);
-        else
-            emit NewServiceNodeV2(allocID, msg.sender, blsPubkey, serviceNodeParams, stakers);
+        _initRegisteredServiceNode(allocID, sn, stakers, token, requirement, false);
+        emit NewServiceNodeV2(allocID, msg.sender, blsPubkey, serviceNodeParams, stakers);
         SafeERC20.safeTransferFrom(token, msg.sender, address(this), requirement);
     }
 
