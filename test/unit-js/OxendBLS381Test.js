@@ -7,14 +7,14 @@ const setup = require("./rewardsSetup.js");
 
 // These values were produced by oxend's own BLS12-381 code (blst), for oxend's localdev network,
 // whose chain ID is hardhat's and whose rewards contract address is given in the fixture.  The
-// registration values come from oxend's bls381_registration::sign; oxend does not build reward,
-// exit and liquidation messages yet, so those were assembled from the specification by the
-// generator and signed with oxend's eth::bls381::sign.
+// registration values come from oxend's bls381_registration::sign, and the reward, exit and
+// liquidation messages from bls381_signing::rewards_message and removal_message, signed under
+// oxend's tags with eth::bls381::sign.
 const vectors = require("./fixtures/oxend-bls381-localdev.json");
 
 const ADD = "addBLSPublicKey(bytes32[3],bytes32[6],(uint256,uint256,uint256,uint16),((address,address),uint256)[])";
 const VALIDATE = "validateProofOfPossession(bytes32[3],bytes32[6],address,uint256)";
-const UPDATE = "updateRewardsBalance(address,uint256,bytes32[6],uint64[])";
+const UPDATE = "updateRewardsBalances(address,bytes,bytes32[6],uint64[])";
 const EXIT = "exitBLSPublicKeyWithSignature(uint256,uint256,bytes32[6],uint64[])";
 const LIQUIDATE = "liquidateBLSPublicKeyWithSignature(uint256,uint256,bytes32[6],uint64[])";
 const REGISTRATION_LEAD_TIME = 3 * 60 * 60;
@@ -92,21 +92,38 @@ describe("BLS12-381 values produced by oxend", function () {
         }
     });
 
+    // The balances list of oxend's reward vectors, as the contract takes it
+    function rewardBalances() {
+        return ethers.concat(vectors.reward.balances.map(({ token, amount }) =>
+            ethers.solidityPacked(["address", "uint256"], [token, amount])));
+    }
+
+    it("signs the reward message that the contract builds, for the token this test deploys", async function () {
+        // The vectors name the token at the address that the first deployment from hardhat's
+        // default account gets, which is where the fixture deploys the SESH token.
+        expect(vectors.reward.balances.map(({ token }) => ethers.getAddress(token))).to.deep.equal([token.target]);
+        const message = ethers.solidityPacked(
+            ["uint256", "address", "address", "bytes"],
+            [vectors.chainId, vectors.rewardsContract, vectors.reward.recipient, rewardBalances()]);
+        expect(message).to.equal(vectors.reward.message);
+    });
+
     it("accepts oxend's aggregate reward signature from every node", async function () {
-        const { recipient, amount, signatureByAll } = vectors.reward;
-        await expect(rewards[UPDATE](recipient, amount, bls.words(signatureByAll), []))
+        const { recipient, balances, signatureByAll } = vectors.reward;
+        await expect(rewards[UPDATE](recipient, rewardBalances(), bls.words(signatureByAll), []))
             .to.emit(rewards, "RewardsBalanceUpdated")
-            .withArgs(ethers.getAddress(recipient), amount, 0);
+            .withArgs(ethers.getAddress(recipient), ethers.getAddress(balances[0].token), balances[0].amount, 0);
     });
 
     it("accepts oxend's aggregate reward signature with a non-signer", async function () {
-        const { recipient, amount, signatureWithoutThird } = vectors.reward;
-        await expect(rewards[UPDATE](recipient, amount, bls.words(signatureWithoutThird), [nodes[2].id])).to.emit(
+        const { recipient, balances, signatureWithoutThird } = vectors.reward;
+        await expect(rewards[UPDATE](recipient, rewardBalances(), bls.words(signatureWithoutThird), [nodes[2].id])).to.emit(
             rewards,
             "RewardsBalanceUpdated",
         );
+        const higher = ethers.solidityPacked(["address", "uint256"], [balances[0].token, BigInt(balances[0].amount) + 1n]);
         await expect(
-            rewards[UPDATE](recipient, amount + 1, bls.words(signatureWithoutThird), [nodes[2].id]),
+            rewards[UPDATE](recipient, higher, bls.words(signatureWithoutThird), [nodes[2].id]),
         ).to.be.revertedWithCustomError(rewards, "InvalidBLS381Signature");
     });
 
