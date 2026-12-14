@@ -63,10 +63,11 @@ async function deployContracts(args = {}, verify = true) {
 
     await tokenContract.transfer(rewardRatePool, POOL_INITIAL);
 
-    // Deploy the ServiceNodeRewards contract
+    // Deploy the ServiceNodeRewards contract.  The contracts under contracts/test/legacy have the
+    // same names as the current contracts, so those names have to be given in full.
     let serviceNodeRewardsDeployContract;
     if (mainnet) {
-        serviceNodeRewardsDeployContract = "ServiceNodeRewards";
+        serviceNodeRewardsDeployContract = "contracts/ServiceNodeRewards.sol:ServiceNodeRewards";
     } else {
         serviceNodeRewardsDeployContract = local_devnet ? "LocalDevnetServiceNodeRewards" : "TestnetServiceNodeRewards";
     }
@@ -90,7 +91,7 @@ async function deployContracts(args = {}, verify = true) {
     ], { unsafeAllowLinkedLibraries: true });
     await serviceNodeRewards.waitForDeployment();
 
-    snContributionContractFactory = await ethers.getContractFactory("ServiceNodeContributionFactory");
+    snContributionContractFactory = await ethers.getContractFactory("contracts/ServiceNodeContributionFactory.sol:ServiceNodeContributionFactory");
     snContributionFactory         = await upgrades.deployProxy(snContributionContractFactory,
                                                                [await serviceNodeRewards.getAddress()]);
     await snContributionFactory.waitForDeployment();
