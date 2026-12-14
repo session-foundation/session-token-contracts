@@ -26,5 +26,12 @@ interface IServiceNodeContributionFactory {
                        IServiceNodeRewards.ReservedContributor[] calldata reserved,
                        bool manualFinalize) external returns (address result);
 
+    function deployForNewToken(address operator,
+                               bytes32[3] calldata key,
+                               bytes32[6] calldata sig,
+                               IServiceNodeRewards.ServiceNodeParams calldata params,
+                               IServiceNodeRewards.ReservedContributor[] calldata reserved,
+                               bool manualFinalize) external returns (address result);
+
     function owns(address contractAddress) external view returns (bool);
 }

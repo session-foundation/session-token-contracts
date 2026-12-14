@@ -82,6 +82,17 @@ contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeabl
         result = _deploy(operator, key, sig, params, reserved, manualFinalize, false);
     }
 
+    /// @notice As `deployFor`, for a node staked in the rewards contract's `newToken`.
+    function deployForNewToken(address operator,
+                               bytes32[3] calldata key,
+                               bytes32[6] calldata sig,
+                               IServiceNodeRewards.ServiceNodeParams calldata params,
+                               IServiceNodeRewards.ReservedContributor[] calldata reserved,
+                               bool manualFinalize
+    ) external returns (address result) {
+        result = _deploy(operator, key, sig, params, reserved, manualFinalize, true);
+    }
+
     function _deploy(address operator,
                      bytes32[3] memory key,
                      bytes32[6] memory sig,

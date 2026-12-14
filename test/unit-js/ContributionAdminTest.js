@@ -8,6 +8,7 @@ const { linkedFactory, LINKED_LIBRARIES } = require("../../scripts/linking");
 
 const LEGACY_FACTORY = "contracts/test/legacy/ServiceNodeContributionFactory.sol:ServiceNodeContributionFactory";
 const FACTORY = "contracts/ServiceNodeContributionFactory.sol:ServiceNodeContributionFactory";
+const REWARDS = "contracts/ServiceNodeRewards.sol:ServiceNodeRewards";
 const CONTRIBUTION = "contracts/ServiceNodeContribution.sol:ServiceNodeContribution";
 const EXIT = "exitBLSPublicKeyWithSignature(uint256,uint256,bytes32[6],uint64[])";
 const STAKE = setup.STAKING_REQUIREMENT;
@@ -383,6 +384,113 @@ describe("Multi-contributor contracts with a separate admin", function () {
 
         it("tracks the contracts it creates", async function () {
             const { contract } = await deployFor(stranger, operator.address);
+            expect(await factory.owns(contract.target)).to.equal(true);
+        });
+    });
+
+    describe("deployForNewToken", function () {
+        const NEW_STAKE = 25_000n * 10n ** 18n;
+        const NEW_OPERATOR_MINIMUM = NEW_STAKE / 4n;
+        let newToken;
+
+        // Adds a new token to `contract` through the upgrade that sets it
+        async function addNewToken(contract) {
+            const Rewards = await linkedFactory(REWARDS);
+            return upgrades.upgradeProxy(contract, Rewards, {
+                ...LINKED_LIBRARIES,
+                call: { fn: "initializeV2", args: [newToken.target, NEW_STAKE, NEW_STAKE, 0] },
+            });
+        }
+
+        async function deployForNewToken(creator, operatorAddress) {
+            const node = setup.testNode(nextNode++);
+            const key = bls.pubkeyWords(bls.publicKey(node.bls381Sk));
+            const tx = await factory
+                .connect(creator)
+                .deployForNewToken(operatorAddress, key, popFor(node, operatorAddress), params(node), [], false);
+            const receipt = await tx.wait();
+            const event = receipt.logs
+                .map((log) => factory.interface.parseLog(log))
+                .find((e) => e && e.name === "NewServiceNodeContributionContractV2");
+            return { contract: await ethers.getContractAt(CONTRIBUTION, event.args.contributorContract), node, event };
+        }
+
+        beforeEach(async function () {
+            newToken = await (await ethers.getContractFactory("MockERC20")).deploy("New Token", "NEW", 100n * NEW_STAKE);
+            for (const signer of [operator, contributor])
+                await (await newToken.transfer(signer.address, 2n * NEW_STAKE)).wait();
+        });
+
+        it("creates a new token contract with a separate operator and registers its node in the new token", async function () {
+            rewards = await addNewToken(rewards);
+            const { contract, node, event } = await deployForNewToken(admin, operator.address);
+            expect(event.args.operator).to.equal(operator.address);
+            expect(event.args.admin).to.equal(admin.address);
+            expect(await contract.operator()).to.equal(operator.address);
+            expect(await contract.admin()).to.equal(admin.address);
+            expect(await contract.TOKEN()).to.equal(newToken.target);
+            expect(await contract.stakingRequirement()).to.equal(NEW_STAKE);
+
+            await expect(contract.connect(admin).updateFee(5)).to.not.be.reverted;
+            await expect(contract.connect(operator).updateFee(6))
+                .to.be.revertedWithCustomError(contract, "OnlyAdminIsAuthorised")
+                .withArgs(operator.address, admin.address);
+
+            for (const [signer, amount] of [[operator, NEW_OPERATOR_MINIMUM], [contributor, NEW_STAKE - NEW_OPERATOR_MINIMUM]])
+                await (await newToken.connect(signer).approve(contract.target, amount)).wait();
+            await (await contract.connect(operator).contributeFunds(NEW_OPERATOR_MINIMUM, ethers.ZeroAddress)).wait();
+            await expect(contract.connect(contributor).contributeFunds(NEW_STAKE - NEW_OPERATOR_MINIMUM, ethers.ZeroAddress))
+                .to.emit(rewards, "NewServiceNodeV3")
+                .withArgs(anyValue, contract.target, newToken.target, anyValue, anyValue, anyValue);
+            const id = await rewards.ed25519ToServiceNodeID(node.ed25519);
+            expect(await rewards.stakedInNewToken(id)).to.equal(true);
+            expect(await newToken.balanceOf(rewards.target)).to.equal(NEW_STAKE);
+        });
+
+        it("rejects the zero address as operator", async function () {
+            rewards = await addNewToken(rewards);
+            const node = setup.testNode(nextNode++);
+            await expect(
+                factory.deployForNewToken(ethers.ZeroAddress, bls.pubkeyWords(bls.publicKey(node.bls381Sk)),
+                    popFor(node, ethers.ZeroAddress), params(node), [], false),
+            ).to.be.revertedWithCustomError(factory, "OperatorIsZeroAddress");
+        });
+
+        it("rejects a proof of possession made for another operator", async function () {
+            rewards = await addNewToken(rewards);
+            const node = setup.testNode(nextNode++);
+            await expect(
+                factory.connect(admin).deployForNewToken(operator.address, bls.pubkeyWords(bls.publicKey(node.bls381Sk)),
+                    popFor(node, admin.address), params(node), [], false),
+            ).to.be.revertedWithCustomError(rewards, "InvalidBLS381ProofOfPossession");
+        });
+
+        it("refuses a contract until the new token is set", async function () {
+            const node = setup.testNode(nextNode++);
+            await expect(
+                factory.connect(admin).deployForNewToken(operator.address, bls.pubkeyWords(bls.publicKey(node.bls381Sk)),
+                    popFor(node, operator.address), params(node), [], false),
+            ).to.be.revertedWithCustomError(await ethers.getContractFactory(CONTRIBUTION), "NewTokenNotSet");
+        });
+
+        it("reverts before the switch as deployNewToken does", async function () {
+            const bn254Mode = await setup.deployRewards();
+            const bn254Rewards = await addNewToken(bn254Mode.rewards);
+            const bn254Factory = await upgrades.deployProxy(await linkedFactory(FACTORY), [bn254Rewards.target], LINKED_LIBRARIES);
+            const node = setup.testNode(nextNode++);
+            const key = bls.pubkeyWords(bls.publicKey(node.bls381Sk));
+            const pop = popFor(node, operator.address);
+            await expect(
+                bn254Factory.connect(admin).deployForNewToken(operator.address, key, pop, params(node), [], false),
+            ).to.be.revertedWithCustomError(bn254Rewards, "BLS381ModeNotActive");
+            await expect(
+                bn254Factory.connect(operator).deployNewToken(key, pop, params(node), [], false),
+            ).to.be.revertedWithCustomError(bn254Rewards, "BLS381ModeNotActive");
+        });
+
+        it("tracks the contracts it creates", async function () {
+            rewards = await addNewToken(rewards);
+            const { contract } = await deployForNewToken(stranger, operator.address);
             expect(await factory.owns(contract.target)).to.equal(true);
         });
     });
