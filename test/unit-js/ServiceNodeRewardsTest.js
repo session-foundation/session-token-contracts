@@ -6708,7 +6708,6 @@ describe("ServiceNodeRewards Contract Tests", function () {
         const EXIT = "exitBLSPublicKeyWithSignature(uint256,uint256,bytes32[6],uint64[])";
         const LIQUIDATE = "liquidateBLSPublicKeyWithSignature(uint256,uint256,bytes32[6],uint64[])";
         const UPDATE = "updateRewardsBalances(address,bytes,bytes32[6],uint64[])";
-        const REWARDS_DST = "SessionSN-Rewards-V01-BLS12381G2_XMD:SHA-256_SSWU_RO_";
 
         const newReq = staking_req * 10n ** 9n / 4n;
         const node1 = setup.testNode(1);
@@ -6756,7 +6755,7 @@ describe("ServiceNodeRewards Contract Tests", function () {
         async function updateBalances(recipient, balances) {
             const message = ethers.solidityPacked(
                 ["uint256", "address", "address", "bytes"], [chainId, await rewards.getAddress(), recipient, balances]);
-            return rewards[UPDATE](recipient, balances, networkSignature(message, REWARDS_DST), []);
+            return rewards[UPDATE](recipient, balances, networkSignature(message, bls.REWARDS_DST), []);
         }
 
         // Deploys a rewards contract with the pool that has not been upgraded to add the new token

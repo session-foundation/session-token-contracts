@@ -13,7 +13,7 @@ const Fp = bls12_381.fields.Fp;
 const signatures = bls12_381.longSignatures;
 
 const REGISTRATION_DST = "SessionSN-Registration-V01-BLS12381G2_XMD:SHA-256_SSWU_RO_";
-const REWARD_DST = "SessionSN-Reward-V01-BLS12381G2_XMD:SHA-256_SSWU_RO_";
+const REWARDS_DST = "SessionSN-Rewards-V01-BLS12381G2_XMD:SHA-256_SSWU_RO_";
 const EXIT_DST = "SessionSN-Exit-V01-BLS12381G2_XMD:SHA-256_SSWU_RO_";
 const LIQUIDATE_DST = "SessionSN-Liquidate-V01-BLS12381G2_XMD:SHA-256_SSWU_RO_";
 
@@ -107,7 +107,7 @@ module.exports = {
     Fr,
     signatures,
     REGISTRATION_DST,
-    REWARD_DST,
+    REWARDS_DST,
     EXIT_DST,
     LIQUIDATE_DST,
     secretKey,

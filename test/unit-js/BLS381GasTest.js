@@ -5,7 +5,7 @@ const bls = require("./bls381.js");
 const setup = require("./rewardsSetup.js");
 
 const ADD = "addBLSPublicKey(bytes32[3],bytes32[6],(uint256,uint256,uint256,uint16),((address,address),uint256)[])";
-const UPDATE = "updateRewardsBalance(address,uint256,bytes32[6],uint64[])";
+const UPDATE = "updateRewardsBalances(address,bytes,bytes32[6],uint64[])";
 const EXIT = "exitBLSPublicKeyWithSignature(uint256,uint256,bytes32[6],uint64[])";
 const LIQUIDATE = "liquidateBLSPublicKeyWithSignature(uint256,uint256,bytes32[6],uint64[])";
 
@@ -99,18 +99,19 @@ describe("BLS12-381 gas use", function () {
         for (const count of [0, 10, MAX_NON_SIGNERS]) {
             amount += 1n;
             const nonSigners = nodes.slice(0, count);
+            const balances = ethers.solidityPacked(["address", "uint256"], [token.target, amount]);
             const message = ethers.solidityPacked(
-                ["uint256", "address", "address", "uint256"],
-                [chainId, rewardsAddress, other.address, amount],
+                ["uint256", "address", "address", "bytes"],
+                [chainId, rewardsAddress, other.address, balances],
             );
             const tx = await rewards[UPDATE](
                 other.address,
-                amount,
-                signedBy(nonSigners, message, bls.REWARD_DST),
+                balances,
+                signedBy(nonSigners, message, bls.REWARDS_DST),
                 nonSigners.map((n) => n.id),
                 { gasLimit: setup.LOAD_GAS_LIMIT },
             );
-            report(`updateRewardsBalance, ${count} non-signers of ${NODE_COUNT}`, (await tx.wait()).gasUsed);
+            report(`updateRewardsBalances, one token, ${count} non-signers of ${NODE_COUNT}`, (await tx.wait()).gasUsed);
         }
     });
 

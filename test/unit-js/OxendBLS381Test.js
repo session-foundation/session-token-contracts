@@ -25,23 +25,26 @@ describe("BLS12-381 values produced by oxend", function () {
     let token, rewards;
     const nodes = vectors.nodes;
 
-    // The tests move the clock to the fixture's timestamp, far in the future, so the whole chain is
-    // restored afterwards for the tests that follow.
-    let chainSnapshot;
+    // The contract must be installed at the fixture's address on a fresh chain, because an earlier
+    // test may already have deployed a contract there whose storage would remain under the new
+    // code.  The tests also move the clock to the fixture's timestamp, far in the future, so the
+    // chain is reset again afterwards for the tests that follow.
+    let reset = false;
 
     before(async function () {
         if (BigInt(vectors.chainId) !== BigInt(network.config.chainId)) this.skip();
-        chainSnapshot = await network.provider.send("evm_snapshot");
+        await network.provider.send("hardhat_reset");
+        reset = true;
     });
 
     after(async function () {
-        if (chainSnapshot) await network.provider.send("evm_revert", [chainSnapshot]);
+        if (reset) await network.provider.send("hardhat_reset");
     });
 
     // The contract lives at a fixed address, so each test starts from a snapshot of the state that
     // this sets up rather than from a new deployment.
     async function registeredNodes() {
-        [owner, foundationPool] = await ethers.getSigners();
+        [owner] = await ethers.getSigners();
         token = await setup.deployToken();
 
         // Installs the rewards contract's code at the address that oxend signs for.
@@ -49,7 +52,9 @@ describe("BLS12-381 values produced by oxend", function () {
         const code = await ethers.provider.getCode(await implementation.getAddress());
         await network.provider.send("hardhat_setCode", [vectors.rewardsContract, code]);
         rewards = await ethers.getContractAt("contracts/ServiceNodeRewards.sol:ServiceNodeRewards", vectors.rewardsContract);
-        await (await rewards.initialize(...setup.initArgs(await token.getAddress(), foundationPool.address))).wait();
+        foundationPool = await setup.deployPool(token);
+        await (await rewards.initialize(...setup.initArgs(await token.getAddress(), await foundationPool.getAddress()))).wait();
+        await (await foundationPool.setBeneficiary(vectors.rewardsContract)).wait();
 
         await setup.switchToBLS381(rewards, []);
         await (await rewards.start()).wait();

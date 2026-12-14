@@ -25,16 +25,30 @@ async function deployToken() {
     return (await ethers.getContractFactory("MockERC20")).deploy("SESH Token", "SESH", TOKEN_SUPPLY);
 }
 
-/** Deploys a token and a rewards contract (or a contract derived from it) behind a proxy. */
+/**
+ * Deploys a token, a reward pool and a rewards contract (or a contract derived from it), each
+ * behind a proxy, with the pool paying out to the rewards contract.
+ */
 async function deployRewards(contractName = "contracts/ServiceNodeRewards.sol:ServiceNodeRewards") {
-    const [owner, foundationPool] = await ethers.getSigners();
+    const [owner] = await ethers.getSigners();
     const token = await deployToken();
+    const foundationPool = await deployPool(token);
     const rewards = await upgrades.deployProxy(
         await linkedFactory(contractName),
         initArgs(await token.getAddress(), await foundationPool.getAddress()),
         LINKED_LIBRARIES,
     );
+    await (await foundationPool.setBeneficiary(await rewards.getAddress())).wait();
     return { owner, foundationPool, token, rewards };
+}
+
+/**
+ * Deploys a reward pool for `token` behind a proxy, with no beneficiary yet: the rewards contract
+ * that it pays out to is set with `setBeneficiary`.
+ */
+async function deployPool(token) {
+    return upgrades.deployProxy(await ethers.getContractFactory("RewardRatePool"),
+                                [ethers.ZeroAddress, await token.getAddress()]);
 }
 
 /** Returns a deployed contract that computes BN254 message hashes as the rewards contract does. */
@@ -105,6 +119,7 @@ module.exports = {
     initArgs,
     deployToken,
     deployRewards,
+    deployPool,
     bn254Hasher,
     testNode,
     seedNodes,

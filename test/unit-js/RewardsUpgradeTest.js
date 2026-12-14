@@ -14,7 +14,7 @@ const BN254_UPDATE = "updateRewardsBalance(address,uint256,(uint256,uint256,uint
 const BN254_EXIT = "exitBLSPublicKeyWithSignature((uint256,uint256),uint256,(uint256,uint256,uint256,uint256),uint64[])";
 const BN254_LIQUIDATE =
     "liquidateBLSPublicKeyWithSignature((uint256,uint256),uint256,(uint256,uint256,uint256,uint256),uint64[])";
-const BLS381_UPDATE = "updateRewardsBalance(address,uint256,bytes32[6],uint64[])";
+const BLS381_UPDATE = "updateRewardsBalances(address,bytes,bytes32[6],uint64[])";
 
 // Storage layout of the deployed contract (see the compiler's storage layout output).
 const LAST_STATE_SLOT = 27;
@@ -104,13 +104,15 @@ describe("Upgrading the rewards contract from the pre-BLS12-381 implementation",
     }
 
     beforeEach(async function () {
-        [owner, foundationPool, operator, recipient] = await ethers.getSigners();
+        [owner, , operator, recipient] = await ethers.getSigners();
         token = await setup.deployToken();
+        foundationPool = await setup.deployPool(token);
         const legacy = await ethers.getContractFactory(LEGACY_REWARDS);
         rewards = await upgrades.deployProxy(
             legacy,
-            setup.initArgs(await token.getAddress(), foundationPool.address),
+            setup.initArgs(await token.getAddress(), await foundationPool.getAddress()),
         );
+        await (await foundationPool.setBeneficiary(await rewards.getAddress())).wait();
         bn256g2 = await setup.bn254Hasher();
         await (await token.transfer(await rewards.getAddress(), 10n * setup.STAKING_REQUIREMENT)).wait();
 
@@ -150,9 +152,17 @@ describe("Upgrading the rewards contract from the pre-BLS12-381 implementation",
         const nodesBefore = await rewards.allServiceNodeIDs();
         const aggregateBefore = await rewards.aggregatePubkey();
 
-        rewards = await upgrades.upgradeProxy(rewards, await linkedFactory(REWARDS), LINKED_LIBRARIES);
+        // As on mainnet, the upgrade calls initializeV2, here without a new token.
+        rewards = await upgrades.upgradeProxy(rewards, await linkedFactory(REWARDS), {
+            ...LINKED_LIBRARIES,
+            call: { fn: "initializeV2", args: [ethers.ZeroAddress, 0, 0, 0] },
+        });
         expect(await rewards.VERSION()).to.equal(2);
-        expect(await readStorage(slots)).to.deep.equal(before);
+        // initializeV2 raises the initialised version to 2 and leaves the rest of the state alone.
+        const initialized = slots.indexOf(namespaceSlot("openzeppelin.storage.Initializable"));
+        const expected = [...before];
+        expected[initialized] = ethers.toBeHex(2, 32);
+        expect(await readStorage(slots)).to.deep.equal(expected);
         expect(await rewards.allServiceNodeIDs()).to.deep.equal(nodesBefore);
         expect(await rewards.aggregatePubkey()).to.deep.equal(aggregateBefore);
         expect(await rewards.bls381Active()).to.equal(false);
@@ -162,7 +172,7 @@ describe("Upgrading the rewards contract from the pre-BLS12-381 implementation",
         await register(setup.testNode(7), []);
         await expect(updateRewards(9_000_000n, [current[0]]))
             .to.emit(rewards, "RewardsBalanceUpdated")
-            .withArgs(recipient.address, 9_000_000n, 5_000_000n);
+            .withArgs(recipient.address, token.target, 9_000_000n, 5_000_000n);
         await time.increase(MINIMUM_EXIT_AGE);
         await expect(remove(current[2], false)).to.emit(rewards, "ServiceNodeExit");
         await expect(remove(current[2], true)).to.emit(rewards, "ServiceNodeLiquidated");
@@ -175,13 +185,14 @@ describe("Upgrading the rewards contract from the pre-BLS12-381 implementation",
         await setup.switchToBLS381(rewards, current);
         expect(await rewards.bls381KeyCount()).to.equal(current.length);
         const chainId = (await ethers.provider.getNetwork()).chainId;
+        const balances = ethers.solidityPacked(["address", "uint256"], [token.target, 20_000_000n]);
         const message = ethers.solidityPacked(
-            ["uint256", "address", "address", "uint256"],
-            [chainId, await rewards.getAddress(), recipient.address, 20_000_000n],
+            ["uint256", "address", "address", "bytes"],
+            [chainId, await rewards.getAddress(), recipient.address, balances],
         );
-        const signature = bls.signatureWords(bls.sign(current.map((node) => node.bls381Sk), message, bls.REWARD_DST));
-        await expect(rewards[BLS381_UPDATE](recipient.address, 20_000_000n, signature, []))
+        const signature = bls.signatureWords(bls.sign(current.map((node) => node.bls381Sk), message, bls.REWARDS_DST));
+        await expect(rewards[BLS381_UPDATE](recipient.address, balances, signature, []))
             .to.emit(rewards, "RewardsBalanceUpdated")
-            .withArgs(recipient.address, 20_000_000n, 9_000_000n);
+            .withArgs(recipient.address, token.target, 20_000_000n, 9_000_000n);
     });
 });

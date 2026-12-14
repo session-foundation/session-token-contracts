@@ -18,7 +18,7 @@ describe("BLS12381 library", function () {
     describe("hashToG2", function () {
         const dsts = [
             bls.REGISTRATION_DST,
-            bls.REWARD_DST,
+            bls.REWARDS_DST,
             bls.EXIT_DST,
             bls.LIQUIDATE_DST,
             "QUUX-V01-CS02-with-BLS12381G2_XMD:SHA-256_SSWU_RO_",
@@ -99,8 +99,8 @@ describe("BLS12381 library", function () {
         const message = "0x" + "42".repeat(100);
         const sk = bls.secretKey(3);
         const pubkey = words(bls.pubkeyBytes(bls.publicKey(sk)));
-        const dst = ethers.toUtf8Bytes(bls.REWARD_DST);
-        const signature = bls.signatureWords(bls.sign(sk, message, bls.REWARD_DST));
+        const dst = ethers.toUtf8Bytes(bls.REWARDS_DST);
+        const signature = bls.signatureWords(bls.sign(sk, message, bls.REWARDS_DST));
 
         it("accepts a valid signature", async function () {
             expect(await lib.verify(pubkey, signature, dst, message)).to.equal(true);
@@ -131,7 +131,7 @@ describe("BLS12381 library", function () {
         });
 
         it("reverts for a signature with the Fp2 elements in precompile order", async function () {
-            const { x, y } = bls.sign(sk, message, bls.REWARD_DST).toAffine();
+            const { x, y } = bls.sign(sk, message, bls.REWARDS_DST).toAffine();
             const hex = (v) => v.toString(16).padStart(96, "0");
             const swapped = "0x" + hex(x.c0) + hex(x.c1) + hex(y.c0) + hex(y.c1);
             await expect(lib.verify(pubkey, words(swapped), dst, message)).to.be.revertedWithCustomError(

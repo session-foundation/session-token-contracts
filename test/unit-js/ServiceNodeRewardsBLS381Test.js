@@ -19,7 +19,7 @@ const BN254 = {
         "liquidateBLSPublicKeyWithSignature((uint256,uint256),uint256,(uint256,uint256,uint256,uint256),uint64[])",
 };
 const BLS381 = {
-    updateRewardsBalance: "updateRewardsBalance(address,uint256,bytes32[6],uint64[])",
+    updateRewardsBalances: "updateRewardsBalances(address,bytes,bytes32[6],uint64[])",
     addBLSPublicKey:
         "addBLSPublicKey(bytes32[3],bytes32[6],(uint256,uint256,uint256,uint16),((address,address),uint256)[])",
     validateProofOfPossession: "validateProofOfPossession(bytes32[3],bytes32[6],address,uint256)",
@@ -66,13 +66,17 @@ function pubkeyWordsOf(node) {
 }
 
 describe("ServiceNodeRewards BLS12-381", function () {
-    // `other` is also the foundation pool.
     let owner, other, recipient;
-    let token, rewards, bn256g2;
+    let token, pool, rewards, bn256g2;
     let chainId, rewardsAddress;
 
+    // The balances list of a claim of `amount` SESH
+    function balancesOf(amount) {
+        return ethers.solidityPacked(["address", "uint256"], [token.target, amount]);
+    }
+
     async function rewardMessage(to, amount) {
-        return ethers.solidityPacked(["uint256", "address", "address", "uint256"], [chainId, rewardsAddress, to, amount]);
+        return ethers.solidityPacked(["uint256", "address", "address", "bytes"], [chainId, rewardsAddress, to, balancesOf(amount)]);
     }
 
     function removalMessage(ed25519, timestamp) {
@@ -98,7 +102,7 @@ describe("ServiceNodeRewards BLS12-381", function () {
 
     beforeEach(async function () {
         [owner, other, recipient] = await ethers.getSigners();
-        ({ token, rewards } = await setup.deployRewards());
+        ({ token, rewards, foundationPool: pool } = await setup.deployRewards());
         bn256g2 = await setup.bn254Hasher();
         chainId = (await ethers.provider.getNetwork()).chainId;
         rewardsAddress = await rewards.getAddress();
@@ -121,7 +125,7 @@ describe("ServiceNodeRewards BLS12-381", function () {
 
         it("rejects the BLS12-381 entry points", async function () {
             const sig = ZERO_SIGNATURE;
-            await expect(rewards[BLS381.updateRewardsBalance](recipient.address, 1, sig, []))
+            await expect(rewards[BLS381.updateRewardsBalances](recipient.address, balancesOf(1), sig, []))
                 .to.be.revertedWithCustomError(rewards, "BLS381ModeNotActive");
             await expect(rewards[BLS381.addBLSPublicKey](pubkeyWordsOf(nodes[0]), sig, [1, 2, 3, 0], []))
                 .to.be.revertedWithCustomError(rewards, "BLS381ModeNotActive");
@@ -346,7 +350,9 @@ describe("ServiceNodeRewards BLS12-381", function () {
             nodes = await setup.seedNodes(rewards, owner.address, [...Array(NODE_COUNT).keys()]);
             await (await rewards.start()).wait();
             await setup.switchToBLS381(rewards, nodes);
-            await (await token.transfer(rewardsAddress, 10n * setup.STAKING_REQUIREMENT)).wait();
+            // The contract counts the seeded stakes as held, and claims only pay out what it holds
+            // beyond them, so it is given the seeded stakes and ten stakes more.
+            await (await token.transfer(rewardsAddress, BigInt(NODE_COUNT + 10) * setup.STAKING_REQUIREMENT)).wait();
         });
 
         it("rejects every BN254 entry point and view", async function () {
@@ -474,10 +480,10 @@ describe("ServiceNodeRewards BLS12-381", function () {
                 await (await rewards.activateBLS381()).wait();
                 await (await rewards.unpause()).wait();
                 const amount = 777n;
-                const signature = networkSignature(everyone, [], await rewardMessage(recipient.address, amount), bls.REWARD_DST);
-                await expect(rewards[BLS381.updateRewardsBalance](recipient.address, amount, signature, []))
+                const signature = networkSignature(everyone, [], await rewardMessage(recipient.address, amount), bls.REWARDS_DST);
+                await expect(rewards[BLS381.updateRewardsBalances](recipient.address, balancesOf(amount), signature, []))
                     .to.emit(rewards, "RewardsBalanceUpdated")
-                    .withArgs(recipient.address, amount, 0);
+                    .withArgs(recipient.address, token.target, amount, 0);
             });
         });
 
@@ -513,6 +519,7 @@ describe("ServiceNodeRewards BLS12-381", function () {
                 expect(args).to.deep.equal([
                     id,
                     owner.address,
+                    token.target,
                     bls.pubkeyWords(pubkey),
                     [joiner.ed25519, 7n, 8n, 0n],
                     [[[owner.address, owner.address], setup.STAKING_REQUIREMENT]],
@@ -572,7 +579,7 @@ describe("ServiceNodeRewards BLS12-381", function () {
                 "another tag": () => [
                     pubkeyOf(joiner),
                     bls.signatureWords(
-                        bls.sign(joiner.bls381Sk, popMessage(pubkeyOf(joiner), owner.address, joiner.ed25519), bls.REWARD_DST),
+                        bls.sign(joiner.bls381Sk, popMessage(pubkeyOf(joiner), owner.address, joiner.ed25519), bls.REWARDS_DST),
                     ),
                 ],
                 "the point at infinity as the signature": () => [pubkeyOf(joiner), ZERO_SIGNATURE],
@@ -600,14 +607,14 @@ describe("ServiceNodeRewards BLS12-381", function () {
             const amount = 1_000_000n;
 
             async function update(nonSigners, ids = nonSigners.map((node) => node.id)) {
-                const signature = networkSignature(nodes, nonSigners, await rewardMessage(recipient.address, amount), bls.REWARD_DST);
-                return rewards[BLS381.updateRewardsBalance](recipient.address, amount, signature, ids);
+                const signature = networkSignature(nodes, nonSigners, await rewardMessage(recipient.address, amount), bls.REWARDS_DST);
+                return rewards[BLS381.updateRewardsBalances](recipient.address, balancesOf(amount), signature, ids);
             }
 
             for (const count of [0, 1, 10]) {
                 it(`updates a balance with ${count} non-signers`, async function () {
                     const tx = await update(nodes.slice(0, count));
-                    await expect(tx).to.emit(rewards, "RewardsBalanceUpdated").withArgs(recipient.address, amount, 0);
+                    await expect(tx).to.emit(rewards, "RewardsBalanceUpdated").withArgs(recipient.address, token.target, amount, 0);
                     expect((await rewards.recipients(recipient.address)).rewards).to.equal(amount);
                 });
             }
@@ -622,8 +629,8 @@ describe("ServiceNodeRewards BLS12-381", function () {
 
             it("counts no signers when more non-signers are listed than there are nodes", async function () {
                 const ids = [...Array(NODE_COUNT + 1).keys()].map((i) => i + 1);
-                const signature = networkSignature(nodes, [], await rewardMessage(recipient.address, amount), bls.REWARD_DST);
-                await expect(rewards[BLS381.updateRewardsBalance](recipient.address, amount, signature, ids))
+                const signature = networkSignature(nodes, [], await rewardMessage(recipient.address, amount), bls.REWARDS_DST);
+                await expect(rewards[BLS381.updateRewardsBalances](recipient.address, balancesOf(amount), signature, ids))
                     .to.be.revertedWithCustomError(rewards, "InsufficientBLSSignatures")
                     .withArgs(0, NODE_COUNT - THRESHOLD);
             });
@@ -641,8 +648,8 @@ describe("ServiceNodeRewards BLS12-381", function () {
             });
 
             it("rejects a signature of another amount", async function () {
-                const signature = networkSignature(nodes, [], await rewardMessage(recipient.address, amount + 1n), bls.REWARD_DST);
-                await expect(rewards[BLS381.updateRewardsBalance](recipient.address, amount, signature, []))
+                const signature = networkSignature(nodes, [], await rewardMessage(recipient.address, amount + 1n), bls.REWARDS_DST);
+                await expect(rewards[BLS381.updateRewardsBalances](recipient.address, balancesOf(amount), signature, []))
                     .to.be.revertedWithCustomError(rewards, "InvalidBLS381Signature");
             });
 
@@ -650,7 +657,7 @@ describe("ServiceNodeRewards BLS12-381", function () {
                 await (await update([])).wait();
                 await expect(rewards.connect(recipient)["claimRewards()"]())
                     .to.emit(rewards, "RewardsClaimed")
-                    .withArgs(recipient.address, amount);
+                    .withArgs(recipient.address, token.target, amount);
             });
         });
 
@@ -720,7 +727,7 @@ describe("ServiceNodeRewards BLS12-381", function () {
                 const key = [...(await rewards.bls381Pubkey(target.id))];
                 expect(key).to.deep.equal(pubkeyWordsOf(target));
                 const tx = rewards.connect(recipient)[BLS381.liquidate](target.ed25519, timestamp, signature, []);
-                await expect(tx).to.changeTokenBalances(token, [recipient, other], [liquidatorAmount, poolAmount]);
+                await expect(tx).to.changeTokenBalances(token, [recipient, pool], [liquidatorAmount, poolAmount]);
                 const events = await removalEvents(tx, rewards);
                 expect(events).to.deep.equal([
                     ["ServiceNodeLiquidatedV2", [target.id, recipient.address, target.ed25519, key]],
