@@ -43,10 +43,9 @@ describe("BLS12-381 gas use", function () {
 
     before(async function () {
         [owner, other] = await ethers.getSigners();
-        ({ token, rewards } = await setup.deployRewards());
+        ({ token, rewards, nodes } = await setup.deploySeededRewards([...Array(NODE_COUNT).keys()]));
         chainId = (await ethers.provider.getNetwork()).chainId;
         rewardsAddress = await rewards.getAddress();
-        nodes = await setup.seedNodes(rewards, owner.address, [...Array(NODE_COUNT).keys()]);
         await (await rewards.start()).wait();
         await (await rewards.pause()).wait();
     });

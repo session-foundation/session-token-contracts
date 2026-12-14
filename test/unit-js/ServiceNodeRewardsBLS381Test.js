@@ -112,7 +112,8 @@ describe("ServiceNodeRewards BLS12-381", function () {
         let nodes;
 
         beforeEach(async function () {
-            nodes = await setup.seedNodes(rewards, owner.address, [0, 1, 2, 3, 4]);
+            ({ token, rewards, foundationPool: pool, nodes } = await setup.deploySeededRewards([0, 1, 2, 3, 4]));
+            rewardsAddress = await rewards.getAddress();
             await (await rewards.start()).wait();
         });
 
@@ -330,8 +331,8 @@ describe("ServiceNodeRewards BLS12-381", function () {
             await setup.loadKeys(rewards, nodes);
             const small = await rewards.activateBLS381.estimateGas();
 
-            const large = await setup.deployRewards();
-            const many = await setup.seedNodes(large.rewards, owner.address, [...Array(300).keys()]);
+            const large = await setup.deploySeededRewards([...Array(300).keys()]);
+            const many = large.nodes;
             await (await large.rewards.pause()).wait();
             await setup.loadKeys(large.rewards, many);
             const big = await large.rewards.activateBLS381.estimateGas();
@@ -347,7 +348,8 @@ describe("ServiceNodeRewards BLS12-381", function () {
         let nodes;
 
         beforeEach(async function () {
-            nodes = await setup.seedNodes(rewards, owner.address, [...Array(NODE_COUNT).keys()]);
+            ({ token, rewards, foundationPool: pool, nodes } = await setup.deploySeededRewards([...Array(NODE_COUNT).keys()]));
+            rewardsAddress = await rewards.getAddress();
             await (await rewards.start()).wait();
             await setup.switchToBLS381(rewards, nodes);
             // The contract counts the seeded stakes as held, and claims only pay out what it holds
@@ -365,7 +367,6 @@ describe("ServiceNodeRewards BLS12-381", function () {
                 () => rewards[BN254.validateProofOfPossession](g1, sig, owner.address, 123),
                 () => rewards[BN254.exit](g1, 0, sig, []),
                 () => rewards[BN254.liquidate](g1, 0, sig, []),
-                () => rewards.seedPublicKeyList([]),
                 () => rewards.aggregatePubkey(),
                 () => rewards.allServiceNodeIDs(),
             ];

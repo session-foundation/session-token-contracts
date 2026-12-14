@@ -5,6 +5,9 @@ const { linkedFactory, LINKED_LIBRARIES } = require("../../scripts/linking");
 const bls = require("./bls381.js");
 const bn254 = require("./bn254.js");
 
+const REWARDS = "contracts/ServiceNodeRewards.sol:ServiceNodeRewards";
+const LEGACY_REWARDS = "contracts/test/legacy/ServiceNodeRewards.sol:ServiceNodeRewards";
+
 const STAKING_REQUIREMENT = 120_000_000_000n;
 const TOKEN_SUPPLY = 240_000_000n * 1_000_000_000n;
 const MAX_CONTRIBUTORS = 10;
@@ -29,7 +32,7 @@ async function deployToken() {
  * Deploys a token, a reward pool and a rewards contract (or a contract derived from it), each
  * behind a proxy, with the pool paying out to the rewards contract.
  */
-async function deployRewards(contractName = "contracts/ServiceNodeRewards.sol:ServiceNodeRewards") {
+async function deployRewards(contractName = REWARDS) {
     const [owner] = await ethers.getSigners();
     const token = await deployToken();
     const foundationPool = await deployPool(token);
@@ -51,6 +54,47 @@ async function deployPool(token) {
                                 [ethers.ZeroAddress, await token.getAddress()]);
 }
 
+/**
+ * Deploys a token, a reward pool and a rewards contract with the test nodes `indices`, staked by
+ * the first signer, as mainnet got its nodes: the nodes are seeded into the pre-BLS12-381
+ * implementation, which is then upgraded to the current one with `initializeV2`, without a new
+ * token.  The contract is not started.  Returns the contracts and the nodes with their IDs.
+ */
+async function deploySeededRewards(indices) {
+    const [owner] = await ethers.getSigners();
+    const token = await deployToken();
+    const foundationPool = await deployPool(token);
+    const legacy = await upgrades.deployProxy(
+        await ethers.getContractFactory(LEGACY_REWARDS),
+        initArgs(await token.getAddress(), await foundationPool.getAddress()),
+    );
+    await (await foundationPool.setBeneficiary(await legacy.getAddress())).wait();
+    const nodes = await seedNodes(legacy, owner.address, indices);
+    const current = await linkedFactory(REWARDS);
+    const rewards = await upgrades.upgradeProxy(legacy, current, {
+        ...LINKED_LIBRARIES,
+        call: { fn: "initializeV2", args: [ethers.ZeroAddress, 0, 0, 0] },
+    });
+    return { owner, foundationPool, token, rewards, nodes };
+}
+
+/**
+ * Registers the test nodes `indices` with the started `rewards` in BN254 mode, each as a solo node
+ * of `signer`, which must hold `token` for their stakes, and returns them with their IDs.
+ * `hasher` is a `bn254Hasher`.
+ */
+async function registerBN254Nodes(rewards, token, hasher, signer, indices) {
+    const nodes = indices.map(testNode);
+    const add = "addBLSPublicKey((uint256,uint256),(uint256,uint256,uint256,uint256),(uint256,uint256,uint256,uint16),((address,address),uint256)[])";
+    for (const node of nodes) {
+        const pop = await bn254.proofOfPossession(hasher, rewards, node.bn254Sk, signer.address, node.ed25519);
+        await (await token.connect(signer).approve(await rewards.getAddress(), STAKING_REQUIREMENT)).wait();
+        await (await rewards.connect(signer)[add](bn254.pubkey(node.bn254Sk), pop, [node.ed25519, 0, 0, 0], [])).wait();
+        node.id = await rewards.ed25519ToServiceNodeID(node.ed25519);
+    }
+    return nodes;
+}
+
 /** Returns a deployed contract that computes BN254 message hashes as the rewards contract does. */
 async function bn254Hasher() {
     return (await ethers.getContractFactory("BN256G2Test")).deploy();
@@ -67,8 +111,8 @@ function testNode(index) {
 }
 
 /**
- * Seeds the not yet started `rewards` with the test nodes `indices`, staked by `staker`, and
- * returns them with their IDs.
+ * Seeds the not yet started `rewards`, which must be the pre-BLS12-381 implementation, with the
+ * test nodes `indices`, staked by `staker`, and returns them with their IDs.
  */
 async function seedNodes(rewards, staker, indices) {
     const nodes = indices.map(testNode);
@@ -120,6 +164,8 @@ module.exports = {
     deployToken,
     deployRewards,
     deployPool,
+    deploySeededRewards,
+    registerBN254Nodes,
     bn254Hasher,
     testNode,
     seedNodes,

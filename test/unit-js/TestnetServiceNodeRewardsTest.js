@@ -1,17 +1,12 @@
 const { expect } = require("chai");
 const { ethers, upgrades } = require("hardhat");
 const { linkedFactory, LINKED_LIBRARIES } = require("../../scripts/linking");
+const bn254 = require("./bn254.js");
+const setup = require("./rewardsSetup.js");
 
-async function verifySeedData(contractSN, seedEntry) {
-    expect(contractSN.blsPubkey[0]).to.equal(BigInt(seedEntry.blsPubkey.X));
-    expect(contractSN.blsPubkey[1]).to.equal(BigInt(seedEntry.blsPubkey.Y));
-    expect(contractSN.deposit).to.equal(BigInt(seedEntry.deposit));
-    expect(contractSN.contributors.length).to.equal(seedEntry.contributors.length);
-    for (let contributorIndex = 0; contributorIndex < contractSN.contributors.length; contributorIndex++) {
-        expect(BigInt(contractSN.contributors[0].addr)).to.equal(BigInt(seedEntry.contributors[contributorIndex].addr));
-        expect(contractSN.contributors[0].stakedAmount).to.equal(seedEntry.contributors[contributorIndex].stakedAmount);
-    }
-}
+// addBLSPublicKey is overloaded with a BLS12-381 version taking the same number of arguments, so
+// ethers needs the full signature.
+const ADD = "addBLSPublicKey((uint256,uint256),(uint256,uint256,uint256,uint256),(uint256,uint256,uint256,uint16),((address,address),uint256)[])";
 
 describe("TestnetServiceNodeRewards Contract Tests", function () {
     let MockERC20;
@@ -47,35 +42,23 @@ describe("TestnetServiceNodeRewards Contract Tests", function () {
             ], LINKED_LIBRARIES);
     });
 
-    it("Seed and test the admin exit", async function () {
-        let ed25519_generator = 1n;
-        const seedData = [
-            {
-                blsPubkey: {
-                    X: "0x12c59fb45c483177873406e5b74a2e6914fe25a591185f30d2788e737da6f2ed",
-                    Y: "0x016e56f330d11faaf90ec281b1c4184e98a52d4043075fcbe45a976de0f795ab",
-                },
-                ed25519Pubkey: ed25519_generator++,
-                addedTimestamp: Math.floor(new Date().getTime() / 1000),
-                contributors: [
-                    {
-                        staker: {
-                            addr:        "0x66d801a70615979d82c304b7db374d11c232db66",
-                            beneficiary: "0x66d801a70615979d82c304b7db374d11c232db66",
-                        },
-                        stakedAmount: staking_req,
-                    }
-                ]
-            },
-        ];
-
-        await serviceNodeRewards.connect(owner).seedPublicKeyList(seedData);
-        expect(await serviceNodeRewards.totalNodes()).to.equal(1);
-        let aggregate_pubkey = await serviceNodeRewards.aggregatePubkey();
-        expect(aggregate_pubkey[0]).to.equal(seedData[0].blsPubkey.X);
-        expect(aggregate_pubkey[1]).to.equal(seedData[0].blsPubkey.Y);
-        verifySeedData(await serviceNodeRewards.serviceNodes(1), seedData[0]);
+    it("Register and test the admin exit", async function () {
+        // A node whose operator is another account than the one that registers and stakes it
+        const node = setup.testNode(1);
+        const operator = "0x66d801a70615979d82c304b7db374d11c232db66";
+        const hasher = await setup.bn254Hasher();
         await serviceNodeRewards.connect(owner).start();
+        const pop = await bn254.proofOfPossession(hasher, serviceNodeRewards, node.bn254Sk, operator, node.ed25519);
+        await mockERC20.approve(await serviceNodeRewards.getAddress(), staking_req);
+        await serviceNodeRewards[ADD](bn254.pubkey(node.bn254Sk), pop, [node.ed25519, 0, 0, 0],
+                                      [{ staker: { addr: operator, beneficiary: operator }, stakedAmount: staking_req }]);
+        expect(await serviceNodeRewards.totalNodes()).to.equal(1);
+        const { X, Y } = bn254.pubkey(node.bn254Sk);
+        expect(await serviceNodeRewards.aggregatePubkey()).to.deep.equal([X, Y]);
+        const sn = await serviceNodeRewards.serviceNodes(1);
+        expect(sn.blsPubkey).to.deep.equal([X, Y]);
+        expect(sn.deposit).to.equal(staking_req);
+        expect(sn.contributors).to.deep.equal([[[ethers.getAddress(operator), ethers.getAddress(operator)], staking_req]]);
 
         await serviceNodeRewards.connect(owner).requestExitNodeBySNID([1])
         await serviceNodeRewards.connect(owner).exitNodeBySNID([1])

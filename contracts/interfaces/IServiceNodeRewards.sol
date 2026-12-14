@@ -21,13 +21,6 @@ interface IServiceNodeRewards {
         uint256 amount; // Amount that the address is reserving
     }
 
-    struct SeedServiceNode {
-        BN256G1.G1Point blsPubkey;
-        uint256         ed25519Pubkey;
-        uint256         addedTimestamp;
-        Contributor[]   contributors;
-    }
-
     /// @notice Represents a node in the network.
     struct ServiceNode {
         uint64          next;
@@ -174,7 +167,6 @@ interface IServiceNodeRewards {
         bytes32[6] calldata blsSignature,
         uint64[] memory ids
     ) external;
-    function seedPublicKeyList(SeedServiceNode[] calldata nodes) external;
     function loadBLS381Pubkeys(uint256[] calldata ed25519Pubkeys, bytes32[3][] calldata bls381Pubkeys) external;
     function activateBLS381() external;
     function rederiveTotalNodesAndAggregatePubkey() external;

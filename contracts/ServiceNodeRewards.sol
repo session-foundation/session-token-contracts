@@ -319,7 +319,6 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     mapping(uint64 serviceNodeID => bytes32[3] pubkey) private _bls381Pubkeys;
 
     // EVENTS
-    event NewSeededServiceNode(uint64 indexed serviceNodeID, BN256G1.G1Point blsPubkey, uint256 ed25519Pubkey);
     event NewServiceNodeV2(
         uint64 indexed serviceNodeID,
         address initiator,
@@ -431,13 +430,11 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     error Ed25519PubkeyAlreadyExists(uint64 serviceNodeID);
     error CallerNotContributor(uint64 serviceNodeID, address caller);
     error ClaimThresholdExceeded();
-    error ContractAlreadyStarted();
     error ContractNotStarted();
     error ContributionTotalMismatch(uint256 required, uint256 provided);
     error InsufficientOperatorContribution(uint256 operatorStake);
     error DeleteSentinelNodeNotAllowed();
     error InsufficientBLSSignatures(uint256 numSigners, uint256 requiredSigners);
-    error InsufficientContributors();
     error InsufficientNodes();
     error InvalidBLSSignature(BN256G1.G1Point aggPubkey);
     error InvalidBLSProofOfPossession();
@@ -1302,65 +1299,6 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         poolAmount = requirement * poolShareOfLiquidationRatio == 0
             ? 0
             : (requirement * poolShareOfLiquidationRatio - 1) / ratioSum + 1;
-    }
-
-    /// @notice Seeds the public key list with an initial set of service nodes.
-    ///
-    /// This function can only be called after deployment of the contract by the
-    /// owner, and, prior to starting the contract.
-    ///
-    /// @dev This should be called before the hardfork by the foundation to
-    /// ensure the public key list is ready to operate. The foundation will
-    /// enumerate the keys from Session Nodes in C++ via cryptographic proofs
-    /// which include a proof-of-possession to verify that the
-    /// Session Node has the secret-component of the BLS public key they are
-    /// declaring. Each service node will have its deposit balance set to the
-    /// current staking requirement.
-    ///
-    /// Depending on the number of nodes that must be seeded, this function
-    /// may necessarily be called multiple times due to gas limits.
-    ///
-    /// @param nodes Array of service nodes to seed the smart contract with
-    function seedPublicKeyList(SeedServiceNode[] calldata nodes) external onlyOwner whenBN254 {
-        if (isStarted)
-            revert ContractAlreadyStarted();
-
-        uint256 nodesLength = nodes.length;
-        for (uint256 i = 0; i < nodesLength; ) {
-            SeedServiceNode calldata node = nodes[i];
-
-            // NOTE: Basic sanity checks
-            if (node.contributors.length <= 0)
-                revert InsufficientContributors();
-            if (node.contributors.length > maxContributors)
-                revert MaxContributorsExceeded();
-
-            // NOTE: Add node to the smart contract
-            (uint64 allocID, ServiceNode storage sn) = serviceNodeAdd(node.blsPubkey, node.ed25519Pubkey);
-            sn.deposit                               = stakingRequirement;
-            sn.operator                              = node.contributors[0].staker.addr;
-            sn.addedTimestamp                        = node.addedTimestamp;
-
-            uint256 stakedAmountSum        = 0;
-            uint256 nodeContributorsLength = node.contributors.length;
-            for (uint256 contribIndex = 0; contribIndex < nodeContributorsLength; ) {
-                Contributor calldata contributor  = node.contributors[contribIndex];
-                stakedAmountSum                  += contributor.stakedAmount;
-                if (contributor.staker.addr == address(0))
-                    revert NullAddress();
-                sn.contributors.push(contributor);
-                unchecked { contribIndex += 1; }
-            }
-
-            if (stakedAmountSum != stakingRequirement)
-                revert ContributionTotalMismatch(stakingRequirement, stakedAmountSum);
-
-            emit NewSeededServiceNode(allocID, node.blsPubkey, node.ed25519Pubkey);
-            unchecked { i += 1; }
-        }
-        totalStaked[designatedToken] += stakingRequirement * nodesLength;
-
-        updateBLSNonSignerThreshold();
     }
 
     /// @notice Add the service node with the specified BLS public key to
