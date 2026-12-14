@@ -84,6 +84,14 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     uint256 public poolShareOfLiquidationRatio;
     uint256 public recipientRatio;
 
+    /// @notice Locks the initialisers of the implementation contract itself, so that only a proxy
+    /// that uses it can be initialised.  Without this, anyone could initialise the bare
+    /// implementation and become its owner.
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor() {
+        _disableInitializers();
+    }
+
     /// @notice Constructor for the Service Node Rewards Contract
     ///
     /// @param token_ The token used for rewards

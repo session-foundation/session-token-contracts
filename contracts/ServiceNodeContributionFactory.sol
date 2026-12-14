@@ -32,6 +32,14 @@ contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeabl
     /// @notice `deployFor` was given the zero address as the operator.
     error OperatorIsZeroAddress();
 
+    /// @notice Locks the initialisers of the implementation contract itself, so that only a proxy
+    /// that uses it can be initialised.  Without this, anyone could initialise the bare
+    /// implementation and become its owner.
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor() {
+        _disableInitializers();
+    }
+
     function initialize(address _stakingRewardsContract) public initializer {
         stakingRewardsContract = IServiceNodeRewards(_stakingRewardsContract);
         __Ownable_init(msg.sender);
