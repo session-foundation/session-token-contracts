@@ -5,6 +5,9 @@ require("@nomicfoundation/hardhat-verify");
 
 require("dotenv/config");
 
+const fs = require("fs");
+const path = require("path");
+
 const arb_sepolia_account = process.env.ARB_SEPOLIA_PRIVATE_KEY ? [process.env.ARB_SEPOLIA_PRIVATE_KEY] : [];
 const arb_account = process.env.ARB_PRIVATE_KEY ? [process.env.ARB_PRIVATE_KEY] : [];
 const eth_account = process.env.ETH_PRIVATE_KEY ? [process.env.ETH_PRIVATE_KEY] : [];
@@ -58,22 +61,44 @@ module.exports = {
       },
   },
   solidity: {
-    version: '0.8.30',
-    settings: {
-      // The contracts use the EIP-2537 precompiles, which Arbitrum One has had since ArbOS 50;
-      // the Cancun opcodes (MCOPY and PUSH0 among them) have been available since ArbOS 20.
-      evmVersion: 'cancun',
-      optimizer: {
-        enabled: true,
-        runs: 1,
+    compilers: [{
+      version: '0.8.39',
+      settings: {
+        // The contracts use the EIP-2537 precompiles, which Arbitrum One has had since ArbOS 50;
+        // the Cancun opcodes (MCOPY and PUSH0 among them) have been available since ArbOS 20.
+        evmVersion: 'cancun',
+        optimizer: {
+          enabled: true,
+          runs: 1,
+        },
+        metadata: {
+          // do not include the metadata hash, since this is machine dependent
+          // and we want all generated code to be deterministic
+          // https://docs.soliditylang.org/en/v0.7.6/metadata.html
+          bytecodeHash: 'none',
+        },
       },
-      metadata: {
-        // do not include the metadata hash, since this is machine dependent
-        // and we want all generated code to be deterministic
-        // https://docs.soliditylang.org/en/v0.7.6/metadata.html
-        bytecodeHash: 'none',
-      },
-    },
+    }],
+    // The legacy contracts stand in for the contracts deployed before the switch to BLS12-381, so
+    // they are built as those were: with solc 0.8.30 and paris, hardhat's default EVM version for
+    // it.  Hardhat applies `overrides` only when the compilers are given as a `compilers` list.
+    overrides: Object.fromEntries(
+      fs.readdirSync(path.join(__dirname, 'contracts/test/legacy'), { recursive: true })
+        .filter((file) => file.endsWith('.sol'))
+        .map((file) => [`contracts/test/legacy/${file}`, {
+          version: '0.8.30',
+          settings: {
+            evmVersion: 'paris',
+            optimizer: {
+              enabled: true,
+              runs: 1,
+            },
+            metadata: {
+              bytecodeHash: 'none',
+            },
+          },
+        }]),
+    ),
   },
   etherscan: {
     apiKey: {
