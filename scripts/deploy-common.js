@@ -54,8 +54,13 @@ async function deployContracts(args = {}, verify = true) {
         }
     }
 
-    // Get signers
-    [owner] = await ethers.getSigners();
+    // A second account, on a network that has one, deploys the signature verifier library so that
+    // the library does not use up one of the owner's nonces.  The contracts that the owner deploys
+    // after the library then keep the addresses that they had before the library existed: a local
+    // devnet and the C++ tests expect the rewards contract at its address.
+    const signers = await ethers.getSigners();
+    [owner] = signers;
+    const libraryDeployer = signers[1] ?? owner;
 
     const rewardPoolFactoryName = mainnet ? "RewardRatePool" : "TestnetRewardRatePool";
     RewardRatePool = await ethers.getContractFactory(rewardPoolFactoryName);
@@ -74,7 +79,7 @@ async function deployContracts(args = {}, verify = true) {
 
     // The rewards contract verifies signatures through a linked library, which keeps the contract
     // under the code size limit, so the library has to be deployed before the contract.
-    const signatureVerifier = await (await ethers.getContractFactory("SignatureVerifier")).deploy();
+    const signatureVerifier = await (await ethers.getContractFactory("SignatureVerifier", libraryDeployer)).deploy();
     await signatureVerifier.waitForDeployment();
     const rewardsLibraries = { SignatureVerifier: await signatureVerifier.getAddress() };
 
