@@ -75,7 +75,7 @@ module.exports = {
         evmVersion: 'cancun',
         optimizer: {
           enabled: true,
-          runs: 1,
+          runs: 200,
         },
         metadata: {
           // do not include the metadata hash, since this is machine dependent
