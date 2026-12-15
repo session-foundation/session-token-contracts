@@ -214,6 +214,7 @@ describe("Rehearsing the upgrade", function () {
         const block = await ethers.provider.getBlockNumber();
         const recipients = [recipient.address, other.address];
         const copy = await prefetchForkState(config, recipients, { remote, block, provider: network.provider, log: quiet });
+        expect(copy.method).to.equal("eth_call with a state override");
         expect(copy.checked).to.be.greaterThan(100);
         const copied = new Set(copy.slots.map((e) => `${e.address}:${ethers.toBeHex(e.slot, 32).slice(2)}`));
 
@@ -249,6 +250,27 @@ describe("Rehearsing the upgrade", function () {
         const entry = copy.slots.find((e) => e.address === rewards.target && e.value !== ethers.ZeroHash);
         await network.provider.send("hardhat_setStorageAt", [entry.address, ethers.toQuantity(entry.slot), ethers.toBeHex(12345, 32)]);
         await expect(prefetch.verifySample(network.provider, remote, block, [entry], 1)).to.be.rejectedWith("differs from the chain");
+    });
+
+    it("reads the same values with a state override as with eth_getStorageAt, and falls back to it", async function () {
+        const remote = async (requests) => {
+            const results = [];
+            for (const { method, params } of requests) results.push(await network.provider.send(method, params));
+            return results;
+        };
+        const block = await ethers.provider.getBlockNumber();
+        const byOverride = await prefetchForkState(config, [recipient.address], { remote, block, provider: network.provider, log: quiet });
+        const plainSlots = await prefetch.readSlots(remote, block, byOverride.slots);
+        expect(byOverride.slots.map((e) => e.value)).to.deep.equal(plainSlots.map((e) => e.value));
+
+        // An endpoint that refuses state overrides
+        const noOverrides = async (requests) => {
+            if (requests.some((r) => r.method === "eth_call" && r.params.length > 2)) throw new Error("state overrides are not supported");
+            return remote(requests);
+        };
+        const fallback = await prefetchForkState(config, [recipient.address], { remote: noOverrides, block, provider: network.provider, log: quiet });
+        expect(fallback.method).to.equal("eth_getStorageAt");
+        expect(fallback.slots.map((e) => e.value)).to.deep.equal(byOverride.slots.map((e) => e.value));
     });
 
     it("fails when a node record differs after the upgrade", async function () {

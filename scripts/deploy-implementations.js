@@ -415,8 +415,10 @@ async function checkManifestIsolation() {
  * pool and the factory that the rehearsal reads: every state variable stored in place, every
  * node's record with its contributors and key mappings, the records of `recipients`, the slots
  * that the checks read after the upgrade, and each proxy's ERC-1967 and OpenZeppelin slots.  The
- * values are read with `remote` (see fork-prefetch.js) at `block`, and a random sample of them is
- * then compared with fresh reads.  Returns the number of slots copied for each contract.
+ * values are read with `remote` (see fork-prefetch.js) at `block`, by eth_call with a state override
+ * if the remote network supports it and by eth_getStorageAt otherwise, and a random sample of them
+ * is then compared with fresh eth_getStorageAt reads.  Returns the slots copied, their number for
+ * each contract, the read method and the time taken.
  */
 async function prefetchForkState(config, recipients, { remote, block, provider, log = console.log }) {
   const started = Date.now();
@@ -469,8 +471,12 @@ async function prefetchForkState(config, recipients, { remote, block, provider, 
     add(poolProxy, entryOf(poolLayout, 'currencyInfo', prefetch.wordKey(token)));
   }
 
+  const method = await prefetch.supportsOverride(remote, block, config.rewardsProxy, proxySlots)
+    ? 'eth_call with a state override' : 'eth_getStorageAt';
+  const read = method === 'eth_getStorageAt' ? prefetch.readSlots : prefetch.readSlotsByOverride;
+
   // The first pass gives the arrays' lengths and the nodes' Ed25519 keys, which locate the rest.
-  const entries = await prefetch.readSlots(remote, block, [...wanted.values()]);
+  const entries = await read(remote, block, [...wanted.values()]);
   const value = new Map(entries.map((e) => [`${e.address}:${e.slot}`, e.value]));
   const more = new Map();
   for (const slot of edSlots) {
@@ -485,20 +491,22 @@ async function prefetchForkState(config, recipients, { remote, block, provider, 
     for (const s of elements.slots) if (!value.has(`${address}:${s}`)) more.set(`${address}:${s}`, { address, slot: s });
     if (elements.arrays.length > 0) throw new Error('nested dynamic arrays are not supported');
   }
-  const extra = await prefetch.readSlots(remote, block, [...more.values()]);
+  const extra = await read(remote, block, [...more.values()]);
   const all = [...entries, ...extra];
-  const read = Date.now();
+  const readTime = Date.now();
   await prefetch.writeSlots(provider, all);
   const written = Date.now();
   const checked = await prefetch.verifySample(provider, remote, block, all, PREFETCH_SAMPLE);
+  const verified = Date.now();
 
   const counts = {};
   for (const [name, address] of [['rewards', config.rewardsProxy], ['pool', poolProxy], ['factory', config.factoryProxy]])
     counts[name] = all.filter((e) => e.address === address).length;
-  log(`prefetched ${all.length} slots at block ${block} (${JSON.stringify(counts)}) for ${ids.length} nodes: ` +
-      `read in ${(read - started) / 1000} s, written in ${(written - read) / 1000} s; ` +
-      `${checked} randomly chosen slots match a fresh read of the chain`);
-  return { counts, slots: all, checked, seconds: { read: (read - started) / 1000, write: (written - read) / 1000 } };
+  const seconds = { read: (readTime - started) / 1000, write: (written - readTime) / 1000, verify: (verified - written) / 1000 };
+  log(`prefetched ${all.length} slots at block ${block} (${JSON.stringify(counts)}) for ${ids.length} nodes by ${method}: ` +
+      `read in ${seconds.read} s, written in ${seconds.write} s; ${checked} randomly chosen slots match a fresh ` +
+      `eth_getStorageAt read of the chain (${seconds.verify} s)` + (remote.stats ? `; requests ${JSON.stringify(remote.stats)}` : ''));
+  return { counts, slots: all, checked, method, seconds };
 }
 
 /**

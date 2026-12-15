@@ -5,8 +5,14 @@
 // at a time, as the EVM touches it.  A contract with over a thousand service nodes holds tens of
 // thousands of slots that a rehearsal reads, and fetching them one at a time takes longer than the
 // window, after which the endpoint refuses to serve the fork block at all.  These helpers instead
-// read the slots in batches with eth_getStorageAt at the fork block, write them into the fork with
-// hardhat_setStorageAt, and then compare a random sample of the written slots with fresh reads.
+// read the slots in bulk at the fork block, write them into the fork with hardhat_setStorageAt, and
+// then compare a random sample of the written slots with fresh eth_getStorageAt reads.
+//
+// The bulk read is an eth_call to each contract with a state override that replaces the
+// contract's code, for that call only, with READER below, which returns the contract's own storage
+// at the slots given in the calldata.  One call reads thousands of slots, where eth_getStorageAt
+// reads one, and the public endpoints limit the number of calls per second.  An endpoint that
+// does not support state overrides is read with eth_getStorageAt instead, paced to its limit.
 //
 // Which slots to copy is derived from the contracts' storage layouts as the compiler reports them.
 // A slot that this misses is not copied, and the fork then reads it from the endpoint on demand as
@@ -16,19 +22,36 @@ const { ethers } = require('ethers');
 
 const RETRIES = 8;
 
+// Returns sload(calldataload(i)) for each 32-byte word i of the calldata, in order:
+//   i = 0
+//   loop: if !(calldatasize > i) goto end; mstore(i, sload(calldataload(i))); i += 32; goto loop
+//   end:  return(0, calldatasize)
+const READER = '0x60005b8036111560155780355481526020016002565b366000f3';
+const READER_SLOTS_PER_CALL = 5000;
+const READER_GAS = 50_000_000;
+
 /**
  * Returns a function that sends a batch of JSON-RPC requests (`{ method, params }`) to `url` and
- * returns their results in order.  It splits the batch into requests of `size`, and retries with
- * an increasing delay when the endpoint signals rate limiting; any other error is thrown.
+ * returns their results in order.  It splits the batch into requests of `size`, sends no more
+ * than `callsPerSecond` calls a second, and retries with an increasing delay when the endpoint
+ * nevertheless signals rate limiting; any other error is thrown.  The function's `stats` count the
+ * HTTP requests, the calls and the retries.
  */
-function remoteBatch(url, { size = 100, log = () => {} } = {}) {
+function remoteBatch(url, { size = 25, callsPerSecond = 20, log = () => {} } = {}) {
+  const stats = { requests: 0, calls: 0, retries: 0 };
+  let nextAllowed = 0;
   const rateLimited = (status, error) =>
     status === 429 || status >= 500 || (error && (/rate|limit|too many|busy|timeout/i.test(error.message) || error.code === -32005));
-  return async function batch(requests) {
+  async function batch(requests) {
     const results = [];
     for (let start = 0; start < requests.length; start += size) {
       const chunk = requests.slice(start, start + size).map((r, i) => ({ jsonrpc: '2.0', id: i, ...r }));
       for (let attempt = 0; ; attempt++) {
+        const wait = nextAllowed - Date.now();
+        if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+        nextAllowed = Date.now() + (1000 * chunk.length) / callsPerSecond;
+        stats.requests += 1;
+        stats.calls += chunk.length;
         let status;
         let replies;
         let failure;
@@ -53,12 +76,15 @@ function remoteBatch(url, { size = 100, log = () => {} } = {}) {
         if (!limited || attempt >= RETRIES)
           throw new Error(`JSON-RPC batch to ${url} failed: ${failure?.message ?? (errors[0] ? JSON.stringify(errors[0]) : `HTTP ${status}`)}`);
         const delay = 1000 * 2 ** attempt;
+        stats.retries += 1;
         log(`rate limited by ${url}; retrying in ${delay / 1000} s`);
         await new Promise((resolve) => setTimeout(resolve, delay));
       }
     }
     return results;
-  };
+  }
+  batch.stats = stats;
+  return batch;
 }
 
 /** Returns the storage layout of the contract `fqn` from its build info. */
@@ -146,13 +172,63 @@ function stateSlots(layout) {
 }
 
 /**
- * Reads `slots` (`{ address, slot }`) from the remote network at `block` with `remote`, a batch
- * function, and returns them with their values.
+ * Reads `slots` (`{ address, slot }`) from the remote network at `block` with eth_getStorageAt,
+ * one call per slot, through `remote`, a batch function, and returns them with their values.
  */
 async function readSlots(remote, block, slots) {
   const values = await remote(slots.map(({ address, slot }) =>
     ({ method: 'eth_getStorageAt', params: [address, ethers.toQuantity(slot), ethers.toQuantity(block)] })));
   return slots.map((s, i) => ({ ...s, value: ethers.zeroPadValue(values[i], 32) }));
+}
+
+/**
+ * Reads `slots` (`{ address, slot }`) from the remote network at `block` with eth_call and a state
+ * override that runs READER at each contract's address, through `remote`, and returns them with
+ * their values.
+ */
+async function readSlotsByOverride(remote, block, slots) {
+  const requests = [];
+  const groups = [];
+  const byAddress = new Map();
+  for (const entry of slots) {
+    if (!byAddress.has(entry.address)) byAddress.set(entry.address, []);
+    byAddress.get(entry.address).push(entry);
+  }
+  for (const [address, entries] of byAddress)
+    for (let start = 0; start < entries.length; start += READER_SLOTS_PER_CALL) {
+      const group = entries.slice(start, start + READER_SLOTS_PER_CALL);
+      groups.push(group);
+      requests.push({
+        method: 'eth_call',
+        params: [
+          { to: address, data: ethers.concat(group.map(({ slot }) => ethers.toBeHex(slot, 32))), gas: ethers.toQuantity(READER_GAS) },
+          ethers.toQuantity(block),
+          { [address]: { code: READER } },
+        ],
+      });
+    }
+  const results = await remote(requests);
+  const values = new Map();
+  groups.forEach((group, i) => {
+    const words = ethers.dataLength(results[i]) / 32;
+    if (words !== group.length) throw new Error(`a state-override read returned ${words} words for ${group.length} slots`);
+    group.forEach((entry, j) => values.set(entry, ethers.dataSlice(results[i], 32 * j, 32 * (j + 1))));
+  });
+  return slots.map((entry) => ({ ...entry, value: values.get(entry) }));
+}
+
+/**
+ * Returns whether the remote network reads `address`'s storage at `block` correctly through
+ * readSlotsByOverride: the call must succeed and agree with eth_getStorageAt at `slots`.
+ */
+async function supportsOverride(remote, block, address, slots) {
+  const entries = slots.map((slot) => ({ address, slot }));
+  try {
+    const [byOverride, plain] = [await readSlotsByOverride(remote, block, entries), await readSlots(remote, block, entries)];
+    return byOverride.every((e, i) => e.value === plain[i].value);
+  } catch {
+    return false;
+  }
 }
 
 /** Writes `entries` (`{ address, slot, value }`) into the in-process network `provider`. */
@@ -195,6 +271,8 @@ module.exports = {
   variable,
   stateSlots,
   readSlots,
+  readSlotsByOverride,
+  supportsOverride,
   writeSlots,
   verifySample,
 };
