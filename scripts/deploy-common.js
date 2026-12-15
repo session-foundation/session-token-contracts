@@ -6,7 +6,7 @@
 // global scope, and execute the script.
 const hre = require("hardhat");
 const chalk = require('chalk')
-const { linkedFactory, LINKED_LIBRARIES } = require('./linking');
+const { LINKED_LIBRARIES } = require('./linking');
 
 async function deployTestnetContracts(tokenName, tokenSymbol, args = {}, verify = true, local_devnet = false) {
     args.TOKEN_NAME   = tokenName;
@@ -100,7 +100,14 @@ async function deployContracts(args = {}, verify = true) {
     ], LINKED_LIBRARIES);
     await serviceNodeRewards.waitForDeployment();
 
-    snContributionContractFactory = await linkedFactory("contracts/ServiceNodeContributionFactory.sol:ServiceNodeContributionFactory", libraryDeployer);
+    // The contribution factory deploys contribution contracts through a linked library, which
+    // holds their code because the factory cannot hold it within the code size limit.
+    const contributionDeployer = await (await ethers.getContractFactory("ServiceNodeContributionDeployer", libraryDeployer)).deploy();
+    await contributionDeployer.waitForDeployment();
+    const factoryLibraries = { ServiceNodeContributionDeployer: await contributionDeployer.getAddress() };
+
+    snContributionContractFactory = await ethers.getContractFactory("contracts/ServiceNodeContributionFactory.sol:ServiceNodeContributionFactory",
+                                                                    { libraries: factoryLibraries });
     snContributionFactory         = await upgrades.deployProxy(snContributionContractFactory,
                                                                [await serviceNodeRewards.getAddress()],
                                                                LINKED_LIBRARIES);
@@ -131,6 +138,12 @@ async function deployContracts(args = {}, verify = true) {
         chalk.cyan(`Reward Rate Pool Contract`),
         'deployed to:',
         chalk.greenBright(await rewardRatePool.getAddress()),
+    )
+    console.log(
+        '  ',
+        chalk.cyan(`Service Node Contribution Deployer Library`),
+        'deployed to:',
+        chalk.greenBright(factoryLibraries.ServiceNodeContributionDeployer),
     )
     console.log(
         '  ',
@@ -186,12 +199,22 @@ async function deployContracts(args = {}, verify = true) {
           });
       } catch (error) {}
 
+      console.log(chalk.yellow("\n--- Verifying ServiceNodeContributionDeployer ---\n"));
+      try {
+          await hre.run("verify:verify", {
+              address: factoryLibraries.ServiceNodeContributionDeployer,
+              constructorArguments: [],
+              force: true,
+          });
+      } catch (error) {}
+
       console.log(chalk.yellow("\n--- Verifying snContributionFactory ---\n"));
       snContributionFactory.waitForDeployment();
       try {
           await hre.run("verify:verify", {
               address: await snContributionFactory.getAddress(),
               constructorArguments: [],
+              libraries: factoryLibraries,
               force: true,
           });
       } catch (error) {}
