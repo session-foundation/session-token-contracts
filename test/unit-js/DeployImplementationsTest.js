@@ -6,8 +6,10 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const { deployLinkedLibraries } = require("../../scripts/linking");
-const { prepareUpgrades, verifyAll, rehearseUpgrade, checkManifestIsolation } =
-    require("../../scripts/deploy-implementations.js");
+const { prepareUpgrades, verifyAll, rehearseUpgrade, checkManifestIsolation, prefetchForkState,
+        OLD_REWARDS_ABI, OLD_POOL_ABI, OLD_FACTORY_ABI } = require("../../scripts/deploy-implementations.js");
+const prefetch = require("../../scripts/fork-prefetch.js");
+const http = require("http");
 const setup = require("./rewardsSetup.js");
 const bn254 = require("./bn254.js");
 
@@ -201,6 +203,54 @@ describe("Rehearsing the upgrade", function () {
         expect(accounts).to.not.include(report.deployer);
     });
 
+    it("copies every slot that the snapshot reads, and detects a copied slot that differs from the chain", async function () {
+        // The local network stands in for the remote one: the copy reads it at a block and writes
+        // the same values back.
+        const remote = async (requests) => {
+            const results = [];
+            for (const { method, params } of requests) results.push(await network.provider.send(method, params));
+            return results;
+        };
+        const block = await ethers.provider.getBlockNumber();
+        const recipients = [recipient.address, other.address];
+        const copy = await prefetchForkState(config, recipients, { remote, block, provider: network.provider, log: quiet });
+        expect(copy.checked).to.be.greaterThan(100);
+        const copied = new Set(copy.slots.map((e) => `${e.address}:${ethers.toBeHex(e.slot, 32).slice(2)}`));
+
+        // Every slot that the rehearsal's snapshot reads, found by tracing its calls.
+        const calls = [];
+        const getters = (abi) => abi.map((f) => ethers.FunctionFragment.from(f)).filter((f) => f.inputs.length === 0);
+        for (const [address, abi] of [[rewards.target, OLD_REWARDS_ABI], [pool.target, OLD_POOL_ABI], [factory.target, OLD_FACTORY_ABI]]) {
+            const iface = new ethers.Interface(abi);
+            for (const f of getters(abi)) calls.push([address, iface.encodeFunctionData(f)]);
+        }
+        const iface = new ethers.Interface(OLD_REWARDS_ABI);
+        for (const node of nodes) {
+            const record = await rewards.serviceNodes(node.id);
+            calls.push([rewards.target, iface.encodeFunctionData("serviceNodes", [node.id])]);
+            calls.push([rewards.target, iface.encodeFunctionData("ed25519ToServiceNodeID", [record.ed25519Pubkey])]);
+            calls.push([rewards.target, iface.encodeFunctionData("serviceNodeIDs",
+                [ethers.AbiCoder.defaultAbiCoder().encode(["uint256", "uint256"], [record.blsPubkey.X, record.blsPubkey.Y])])]);
+        }
+        for (const r of recipients) calls.push([rewards.target, iface.encodeFunctionData("recipients", [r])]);
+        let traced = 0;
+        for (const [to, data] of calls) {
+            const trace = await network.provider.send("debug_traceCall", [{ to, data }, "latest", {}]);
+            for (const step of trace.structLogs)
+                for (const key of Object.keys(step.storage ?? {})) {
+                    traced += 1;
+                    expect(copied.has(`${to}:${key}`), `${to} slot ${key}`).to.equal(true);
+                }
+        }
+        expect(traced).to.be.greaterThan(1000);
+
+        // A new block, so that the tampered value is newer than the block the copy was read at.
+        await network.provider.send("evm_mine");
+        const entry = copy.slots.find((e) => e.address === rewards.target && e.value !== ethers.ZeroHash);
+        await network.provider.send("hardhat_setStorageAt", [entry.address, ethers.toQuantity(entry.slot), ethers.toBeHex(12345, 32)]);
+        await expect(prefetch.verifySample(network.provider, remote, block, [entry], 1)).to.be.rejectedWith("differs from the chain");
+    });
+
     it("fails when a node record differs after the upgrade", async function () {
         const id = nodes[2].id;
         const afterExecute = async () => {
@@ -261,5 +311,41 @@ describe("The dry run's manifests", function () {
         } finally {
             fs.rmSync(copy, { recursive: true, force: true });
         }
+    });
+});
+
+describe("Batched reads from a remote endpoint", function () {
+    let server, url, replies;
+
+    before(async function () {
+        server = http.createServer((request, response) => {
+            let body = "";
+            request.on("data", (chunk) => (body += chunk));
+            request.on("end", () => {
+                const [status, reply] = replies.shift();
+                response.writeHead(status, { "Content-Type": "application/json" });
+                response.end(typeof reply === "function" ? JSON.stringify(reply(JSON.parse(body))) : reply);
+            });
+        });
+        await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+        url = `http://127.0.0.1:${server.address().port}`;
+    });
+
+    after(() => server.close());
+
+    const echo = (requests) => requests.map((r) => ({ jsonrpc: "2.0", id: r.id, result: r.params[1] }));
+
+    it("retries after rate limiting and returns the results in order", async function () {
+        replies = [[429, "{}"], [200, (b) => b.map((r) => ({ jsonrpc: "2.0", id: r.id, error: { code: -32005, message: "rate limit" } }))], [200, echo]];
+        const batch = prefetch.remoteBatch(url);
+        const results = await batch([0, 1, 2].map((i) => ({ method: "eth_getStorageAt", params: ["0x01", `0x${i}`, "0x1"] })));
+        expect(results).to.deep.equal(["0x0", "0x1", "0x2"]);
+        expect(replies).to.deep.equal([]);
+    });
+
+    it("fails on an error that is not rate limiting, such as missing state", async function () {
+        replies = [[200, (b) => b.map((r) => ({ jsonrpc: "2.0", id: r.id, error: { code: -32000, message: "missing trie node" } }))]];
+        const batch = prefetch.remoteBatch(url);
+        await expect(batch([{ method: "eth_getStorageAt", params: ["0x01", "0x0", "0x1"] }])).to.be.rejectedWith("missing trie node");
     });
 });

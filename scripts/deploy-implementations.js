@@ -31,6 +31,11 @@
 // transactions while impersonating the owners, and then checks every value that the upgrade must
 // keep or set, failing on any difference.  It prints the gas of each deployment and transaction.
 //
+// Before rehearsing, a dry run copies the contracts' storage at the fork block into the fork in
+// bulk (see fork-prefetch.js): the public endpoints keep a block's state for only a short window,
+// and a fork that fetches one slot at a time cannot read a contract with over a thousand nodes
+// within it.
+//
 // A dry run refuses to start unless the network is the forked in-process network and none of the
 // private keys that hardhat.config.js reads is set.  It deploys from a newly generated key that it
 // never prints or stores, and refuses to continue unless that account's balance and transaction
@@ -76,6 +81,7 @@ if (process.env.DRY_RUN === '1' && !process.env.MANIFEST_DEFAULT_DIR) {
 const hre = require('hardhat');
 const { ethers, upgrades, network } = hre;
 const { deployLinkedLibraries, LINKED_LIBRARIES } = require('./linking');
+const prefetch = require('./fork-prefetch');
 
 const REWARDS_NAME = 'contracts/ServiceNodeRewards.sol:ServiceNodeRewards';
 const POOL_NAME = 'contracts/RewardRatePool.sol:RewardRatePool';
@@ -87,6 +93,11 @@ const REWARDS_TAG = 'BLS_SIG_TRYANDINCREMENT_REWARDS';
 const GRANDFATHER_WINDOW = 21n * 24n * 60n * 60n;
 const YEAR = 365n * 24n * 60n * 60n;
 const ZERO_KEY = [ethers.ZeroHash, ethers.ZeroHash, ethers.ZeroHash];
+const IMPLEMENTATION_SLOT = BigInt('0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc');
+const ADMIN_SLOT = BigInt('0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103');
+const NAMESPACES = ['openzeppelin.storage.Initializable', 'openzeppelin.storage.Ownable',
+                    'openzeppelin.storage.Ownable2Step', 'openzeppelin.storage.Pausable'];
+const PREFETCH_SAMPLE = 500;
 
 function env(name) {
   const value = process.env[name];
@@ -400,6 +411,97 @@ async function checkManifestIsolation() {
 }
 
 /**
+ * Copies into the in-process fork, through `provider`, the storage of the rewards contract, the
+ * pool and the factory that the rehearsal reads: every state variable stored in place, every
+ * node's record with its contributors and key mappings, the records of `recipients`, the slots
+ * that the checks read after the upgrade, and each proxy's ERC-1967 and OpenZeppelin slots.  The
+ * values are read with `remote` (see fork-prefetch.js) at `block`, and a random sample of them is
+ * then compared with fresh reads.  Returns the number of slots copied for each contract.
+ */
+async function prefetchForkState(config, recipients, { remote, block, provider, log = console.log }) {
+  const started = Date.now();
+  const at = ethers.toQuantity(block);
+  const rewardsAbi = new ethers.Interface(OLD_REWARDS_ABI);
+  const [poolResult, seshResult, idsResult] = await remote(['foundationPool', 'designatedToken', 'allServiceNodeIDs'].map((fn) =>
+    ({ method: 'eth_call', params: [{ to: config.rewardsProxy, data: rewardsAbi.encodeFunctionData(fn) }, at] })));
+  const poolProxy = rewardsAbi.decodeFunctionResult('foundationPool', poolResult)[0];
+  const sesh = rewardsAbi.decodeFunctionResult('designatedToken', seshResult)[0];
+  const [ids, pubkeys] = rewardsAbi.decodeFunctionResult('allServiceNodeIDs', idsResult);
+
+  const rewardsLayout = await prefetch.storageLayout(hre, await fullName(config.rewardsContract || REWARDS_NAME));
+  const poolLayout = await prefetch.storageLayout(hre, await fullName(config.poolContract || POOL_NAME));
+  const factoryLayout = await prefetch.storageLayout(hre, FACTORY_NAME);
+
+  const wanted = new Map();
+  const arrays = [];
+  const add = (address, { slots, arrays: found = [] }, layout) => {
+    for (const slot of slots) wanted.set(`${address}:${slot}`, { address, slot });
+    for (const array of found) arrays.push({ address, layout, ...array });
+  };
+  const entryOf = (layout, label, key) => {
+    const { slot, type } = prefetch.variable(layout, label);
+    const base = prefetch.mappingSlot(key, slot);
+    return prefetch.valueSlots(layout, layout.types[type].value, base);
+  };
+  const proxySlots = [IMPLEMENTATION_SLOT, ADMIN_SLOT, ...NAMESPACES.flatMap((id) => [namespaceSlot(id), namespaceSlot(id) + 1n])];
+  for (const [address, layout] of [[config.rewardsProxy, rewardsLayout], [poolProxy, poolLayout], [config.factoryProxy, factoryLayout]]) {
+    add(address, { slots: proxySlots });
+    add(address, prefetch.stateSlots(layout), layout);
+  }
+  const nodes = prefetch.variable(rewardsLayout, '_serviceNodes');
+  const nodeType = rewardsLayout.types[nodes.type].value;
+  const edMember = rewardsLayout.types[nodeType].members.find((m) => m.label === 'ed25519Pubkey');
+  const edSlots = [];
+  for (const id of [0n, ...ids]) {
+    const base = prefetch.mappingSlot(prefetch.wordKey(id), nodes.slot);
+    add(config.rewardsProxy, prefetch.valueSlots(rewardsLayout, nodeType, base), rewardsLayout);
+    edSlots.push(base + BigInt(edMember.slot));
+    add(config.rewardsProxy, entryOf(rewardsLayout, '_bls381Pubkeys', prefetch.wordKey(id)));
+    add(config.rewardsProxy, entryOf(rewardsLayout, 'stakedInNewToken', prefetch.wordKey(id)));
+  }
+  for (const pubkey of pubkeys)
+    add(config.rewardsProxy, entryOf(rewardsLayout, 'serviceNodeIDs', bn254KeyBytes(pubkey)));
+  for (const recipient of recipients)
+    add(config.rewardsProxy, entryOf(rewardsLayout, 'recipients', prefetch.wordKey(recipient)));
+  for (const token of [sesh, config.newToken]) {
+    add(config.rewardsProxy, entryOf(rewardsLayout, 'claimLimits', prefetch.wordKey(token)));
+    add(config.rewardsProxy, entryOf(rewardsLayout, 'totalStaked', prefetch.wordKey(token)));
+    add(poolProxy, entryOf(poolLayout, 'currencyInfo', prefetch.wordKey(token)));
+  }
+
+  // The first pass gives the arrays' lengths and the nodes' Ed25519 keys, which locate the rest.
+  const entries = await prefetch.readSlots(remote, block, [...wanted.values()]);
+  const value = new Map(entries.map((e) => [`${e.address}:${e.slot}`, e.value]));
+  const more = new Map();
+  for (const slot of edSlots) {
+    const ed = value.get(`${config.rewardsProxy}:${slot}`);
+    for (const s of entryOf(rewardsLayout, 'ed25519ToServiceNodeID', ed).slots)
+      more.set(`${config.rewardsProxy}:${s}`, { address: config.rewardsProxy, slot: s });
+  }
+  while (arrays.length > 0) {
+    const { address, layout, lengthSlot, typeId } = arrays.pop();
+    const length = Number(BigInt(value.get(`${address}:${lengthSlot}`) ?? '0x0'));
+    const elements = prefetch.arrayElementSlots(layout, typeId, lengthSlot, length);
+    for (const s of elements.slots) if (!value.has(`${address}:${s}`)) more.set(`${address}:${s}`, { address, slot: s });
+    if (elements.arrays.length > 0) throw new Error('nested dynamic arrays are not supported');
+  }
+  const extra = await prefetch.readSlots(remote, block, [...more.values()]);
+  const all = [...entries, ...extra];
+  const read = Date.now();
+  await prefetch.writeSlots(provider, all);
+  const written = Date.now();
+  const checked = await prefetch.verifySample(provider, remote, block, all, PREFETCH_SAMPLE);
+
+  const counts = {};
+  for (const [name, address] of [['rewards', config.rewardsProxy], ['pool', poolProxy], ['factory', config.factoryProxy]])
+    counts[name] = all.filter((e) => e.address === address).length;
+  log(`prefetched ${all.length} slots at block ${block} (${JSON.stringify(counts)}) for ${ids.length} nodes: ` +
+      `read in ${(read - started) / 1000} s, written in ${(written - read) / 1000} s; ` +
+      `${checked} randomly chosen slots match a fresh read of the chain`);
+  return { counts, slots: all, checked, seconds: { read: (read - started) / 1000, write: (written - read) / 1000 } };
+}
+
+/**
  * Rehearses the whole upgrade described by `config` (as for `prepareUpgrades`, without
  * `deployer`) on the in-process network, which in a real dry run is a fork of the target network,
  * and returns a report of the preconditions, the gas used and the checks made.  Throws, listing
@@ -626,6 +728,11 @@ async function dryRun() {
   };
   const recipients = (process.env.RECIPIENTS || '').split(',').filter(Boolean).map((a) => ethers.getAddress(a));
   console.log(`dry run on a fork of chain ${(await ethers.provider.getNetwork()).chainId} at block ${network.config.forking.blockNumber}`);
+  await prefetchForkState(config, recipients, {
+    remote: prefetch.remoteBatch(network.config.forking.url, { log: console.log }),
+    block: network.config.forking.blockNumber,
+    provider: network.provider,
+  });
   let report;
   try {
     report = await rehearseUpgrade(config, { recipients, expected });
@@ -663,4 +770,5 @@ if (require.main === module) {
   });
 }
 
-module.exports = { prepareUpgrades, verifyAll, rehearseUpgrade, checkManifestIsolation };
+module.exports = { prepareUpgrades, verifyAll, rehearseUpgrade, checkManifestIsolation, prefetchForkState, OLD_REWARDS_ABI,
+                   OLD_POOL_ABI, OLD_FACTORY_ABI };
