@@ -17,7 +17,7 @@ import "./solady/BLS.sol";
 /// private `_toG1Point`, `_fromG1Point` and `_toG2Point`, and nothing else in this repository
 /// uses the precompiles' form.
 ///
-/// @dev All of these functions are internal.  `SignatureVerifier.verifyBLS381` makes `verify`
+/// @dev All of these functions are internal.  `ServiceNodeRewardsLib.verifyBLS381` makes `verify`
 /// available as a linked library function, so that contracts need not carry its code.
 library BLS12381 {
     uint256 private constant LOW_128_BITS = 0xffffffffffffffffffffffffffffffff;

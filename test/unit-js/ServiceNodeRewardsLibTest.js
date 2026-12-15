@@ -5,11 +5,11 @@ const bls = require("./bls381.js");
 // verifyBN254 takes struct arguments, and the compiler leaves a library function with struct
 // arguments out of the library's JSON ABI, so the rewards contract's BN254 tests exercise it
 // through the contract instead.
-describe("SignatureVerifier", function () {
+describe("ServiceNodeRewardsLib", function () {
     let verifier;
 
     before(async function () {
-        verifier = await (await ethers.getContractFactory("SignatureVerifier")).deploy();
+        verifier = await (await ethers.getContractFactory("ServiceNodeRewardsLib")).deploy();
     });
 
     it("verifies a BLS12-381 signature under a given tag", async function () {

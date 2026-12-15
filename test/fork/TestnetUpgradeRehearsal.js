@@ -91,12 +91,12 @@ describe("Testnet rewards contract upgrade rehearsal", function () {
             recipients: [RECIPIENT],
             log: () => {},
         });
-        report("deploy SignatureVerifier", result.receipts.library.gasUsed);
+        report("deploy ServiceNodeRewardsLib", result.receipts.library.gasUsed);
         report(`deploy ${VARIANT}`, result.receipts.implementation.gasUsed);
         report("ProxyAdmin.upgradeAndCall", result.receipts.upgrade.gasUsed);
 
         const newAbi = (await ethers.getContractFactory(NEW_ABI_SOURCE, {
-            libraries: { SignatureVerifier: result.library },
+            libraries: { ServiceNodeRewardsLib: result.library },
         })).interface.fragments;
         const after = await readState(PROXY, [RECIPIENT], newAbi);
         expect(after).to.deep.equal(original);

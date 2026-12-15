@@ -80,11 +80,12 @@ async function deployContracts(args = {}, verify = true) {
         serviceNodeRewardsDeployContract = local_devnet ? "LocalDevnetServiceNodeRewards" : "TestnetServiceNodeRewards";
     }
 
-    // The rewards contract verifies signatures through a linked library, which keeps the contract
-    // under the code size limit, so the library has to be deployed before the contract.
-    const signatureVerifier = await (await ethers.getContractFactory("SignatureVerifier", libraryDeployer)).deploy();
-    await signatureVerifier.waitForDeployment();
-    const rewardsLibraries = { SignatureVerifier: await signatureVerifier.getAddress() };
+    // The rewards contract verifies signatures and maintains its node list through a linked
+    // library, which keeps the contract under the code size limit, so the library has to be
+    // deployed before the contract.
+    const rewardsLib = await (await ethers.getContractFactory("ServiceNodeRewardsLib", libraryDeployer)).deploy();
+    await rewardsLib.waitForDeployment();
+    const rewardsLibraries = { ServiceNodeRewardsLib: await rewardsLib.getAddress() };
 
     ServiceNodeRewardsMaster = await ethers.getContractFactory(serviceNodeRewardsDeployContract, { libraries: rewardsLibraries });
 
@@ -115,9 +116,9 @@ async function deployContracts(args = {}, verify = true) {
     )
     console.log(
         '  ',
-        chalk.cyan(`Signature Verifier Library`),
+        chalk.cyan(`Service Node Rewards Library`),
         'deployed to:',
-        chalk.greenBright(rewardsLibraries.SignatureVerifier),
+        chalk.greenBright(rewardsLibraries.ServiceNodeRewardsLib),
     )
     console.log(
         '  ',
@@ -165,10 +166,10 @@ async function deployContracts(args = {}, verify = true) {
           });
       } catch (error) {}
 
-      console.log(chalk.yellow("\n--- Verifying signatureVerifier ---\n"));
+      console.log(chalk.yellow("\n--- Verifying ServiceNodeRewardsLib ---\n"));
       try {
           await hre.run("verify:verify", {
-              address: rewardsLibraries.SignatureVerifier,
+              address: rewardsLibraries.ServiceNodeRewardsLib,
               constructorArguments: [],
               force: true,
           });

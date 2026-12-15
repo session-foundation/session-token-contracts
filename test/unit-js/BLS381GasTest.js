@@ -160,7 +160,7 @@ describe("BLS12-381 gas use", function () {
 });
 
 // Measures what the BN254 reward update costs existing users before the switch, when the upgraded
-// contract verifies the signature through the linked SignatureVerifier library, compared with the
+// contract verifies the signature through the linked ServiceNodeRewardsLib library, compared with the
 // deployed implementation, which verifies it in its own code.  The BN254 hash to G2 takes a number
 // of attempts that depends on the message, so both implementations are given exactly the same calls,
 // from the same chain state.

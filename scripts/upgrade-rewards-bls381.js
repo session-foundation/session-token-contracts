@@ -1,6 +1,6 @@
 // Upgrades a deployed ServiceNodeRewards proxy, or one of its test variants, to the implementation
 // that supports the switch to BLS12-381 signatures.  The upgrade is three transactions from the
-// owner of the proxy's ProxyAdmin: deploy the SignatureVerifier library, deploy the implementation
+// owner of the proxy's ProxyAdmin: deploy the ServiceNodeRewardsLib library, deploy the implementation
 // linked against it, and call ProxyAdmin.upgradeAndCall.  The new implementation needs no
 // initialisation call, because it starts in BN254 mode with its added state all zero.
 //
@@ -34,7 +34,7 @@ const VARIANTS = {
     TestnetServiceNodeRewards: "contracts/test/TestnetServiceNodeRewards.sol:TestnetServiceNodeRewards",
     LocalDevnetServiceNodeRewards: "contracts/test/LocalDevnetServiceNodeRewards.sol:LocalDevnetServiceNodeRewards",
 };
-const LIBRARY = "contracts/libraries/SignatureVerifier.sol:SignatureVerifier";
+const LIBRARY = "contracts/libraries/ServiceNodeRewardsLib.sol:ServiceNodeRewardsLib";
 
 const PROXY_ADMIN_ABI = [
     "function owner() view returns (address)",
@@ -168,9 +168,9 @@ async function upgradeRewards({ proxy, variant, expectedImplementation, signer, 
 
     const library = await (await ethers.getContractFactory(LIBRARY, signer)).deploy();
     const libraryReceipt = await library.deploymentTransaction().wait();
-    log(`deployed SignatureVerifier at ${await library.getAddress()} in ${libraryReceipt.hash}, gas ${libraryReceipt.gasUsed}`);
+    log(`deployed ServiceNodeRewardsLib at ${await library.getAddress()} in ${libraryReceipt.hash}, gas ${libraryReceipt.gasUsed}`);
 
-    const factory = await ethers.getContractFactory(pre.fqn, { signer, libraries: { SignatureVerifier: await library.getAddress() } });
+    const factory = await ethers.getContractFactory(pre.fqn, { signer, libraries: { ServiceNodeRewardsLib: await library.getAddress() } });
     const implementation = await factory.deploy();
     const implementationReceipt = await implementation.deploymentTransaction().wait();
     log(`deployed ${variant} at ${await implementation.getAddress()} in ${implementationReceipt.hash}, gas ${implementationReceipt.gasUsed}`);
@@ -221,7 +221,7 @@ async function main() {
         console.log(`network ${network.name} (chain ${(await ethers.provider.getNetwork()).chainId}), sender ${await signer.getAddress()}`);
         console.log(`proxy ${PROXY}: implementation ${pre.implementation}, ProxyAdmin ${await pre.admin.getAddress()}`);
         for (const [name, size] of Object.entries(pre.sizes)) console.log(`${name}: ${size} bytes`);
-        console.log(`plan: deploy SignatureVerifier; deploy ${VARIANT} linked against it; ProxyAdmin.upgradeAndCall(${PROXY}, <new implementation>, 0x)`);
+        console.log(`plan: deploy ServiceNodeRewardsLib; deploy ${VARIANT} linked against it; ProxyAdmin.upgradeAndCall(${PROXY}, <new implementation>, 0x)`);
         if (CONFIRM !== "1") {
             console.log("preconditions hold; set CONFIRM=1 to send these transactions");
             return;
