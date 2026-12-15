@@ -84,6 +84,7 @@ library ServiceNodeRewardsLib {
         uint256 bls381KeyCount;
         bytes32[3] _bls381AggregatePubkey;
         mapping(uint64 serviceNodeID => bytes32[3] pubkey) _bls381Pubkeys;
+        mapping(bytes32 pubkeyHash => uint64 serviceNodeID) _bls381PubkeyIDs;
     }
 
     /// @notice The `expiry` of a grandfathered node while the node is staked.
@@ -481,8 +482,8 @@ library ServiceNodeRewardsLib {
     }
 
     /// @dev Adds a service node with the specified BLS12-381 public key to the list.  Reverts if the
-    /// service node already exists.  `blsPubkey` must be a valid key in the sense of
-    /// `BLS12381.isValidPubkey`.
+    /// service node already exists or another node has the key.  `blsPubkey` must be a valid key in
+    /// the sense of `BLS12381.isValidPubkey`.
     ///
     /// @return id The ID allocated for the service node and a pointer to its storage (equivalent to
     /// `_serviceNodes[id]`).
@@ -490,8 +491,13 @@ library ServiceNodeRewardsLib {
         private returns (uint64 id, IServiceNodeRewards.ServiceNode storage sn) {
         if (ed25519Pubkey == 0)
             revert ServiceNodeRewards.NullEd25519Pubkey();
+        bytes32 pubkeyHash = keccak256(abi.encode(blsPubkey));
+        uint64 holder      = s._bls381PubkeyIDs[pubkeyHash];
+        if (holder != LIST_SENTINEL)
+            revert ServiceNodeRewards.BLS381PubkeyAlreadyExists(holder);
 
         (id, sn) = _serviceNodeInsert(s, ed25519Pubkey);
+        s._bls381PubkeyIDs[pubkeyHash] = id;
         s._bls381Pubkeys[id]     = blsPubkey;
         s._bls381AggregatePubkey = BLS12381.add(s._bls381AggregatePubkey, blsPubkey);
         s.bls381KeyCount        += 1;
@@ -600,5 +606,6 @@ library ServiceNodeRewardsLib {
         s._bls381AggregatePubkey = BLS12381.subtract(s._bls381AggregatePubkey, pubkey);
         s.bls381KeyCount        -= 1;
         delete s._bls381Pubkeys[nodeID];
+        delete s._bls381PubkeyIDs[keccak256(abi.encode(pubkey))];
     }
 }

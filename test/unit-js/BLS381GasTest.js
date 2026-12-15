@@ -73,7 +73,7 @@ describe("BLS12-381 gas use", function () {
         report("loadBLS381Pubkeys, 100 keys", hundred);
         report("loadBLS381Pubkeys, per additional key", perNode);
         report(`loadBLS381Pubkeys, ${largest} keys (the most under ${TRANSACTION_GAS_LIMIT})`, await batchGas(largest));
-        expect(largest).to.be.greaterThan(300);
+        expect(largest).to.be.greaterThan(250);
 
         await setup.loadKeys(rewards, nodes);
         const activation = await rewards.activateBLS381();

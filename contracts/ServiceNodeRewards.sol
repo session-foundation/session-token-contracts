@@ -322,6 +322,11 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     // to be maintained with the G1 addition precompile, which does not check the subgroup.
     mapping(uint64 serviceNodeID => bytes32[3] pubkey) private _bls381Pubkeys;
 
+    // The node that has each BLS12-381 public key, by the keccak256 of the key's 96 bytes.  The
+    // network registers only one node per key, so the contract rejects a key that another node
+    // already has.
+    mapping(bytes32 pubkeyHash => uint64 serviceNodeID) private _bls381PubkeyIDs;
+
     // EVENTS
     event NewServiceNodeV2(
         uint64 indexed serviceNodeID,
@@ -492,6 +497,10 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
 
     /// @notice No node in the contract has the given Ed25519 public key.
     error Ed25519PubkeyNotFound(uint256 ed25519Pubkey);
+
+    /// @notice The BLS12-381 public key belongs to another node already.
+    /// @param serviceNodeID The ID of the node that has the key.
+    error BLS381PubkeyAlreadyExists(uint64 serviceNodeID);
 
     /// @notice A BLS12-381 aggregate signature from the network is not valid.
     error InvalidBLS381Signature();
@@ -1110,6 +1119,9 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     /// BLS12-381 signatures this recalculates the BN254 aggregate; after it,
     /// it recalculates the BLS12-381 aggregate and `bls381KeyCount`.
     ///
+    /// After the switch it also records each node's BLS12-381 key as that
+    /// node's, so that a key that a node has is never accepted for another.
+    ///
     /// @dev Before the switch, the BLS12-381 aggregate and key count are left
     /// alone: every change to the node list or to a node's BLS12-381 key
     /// updates them, and this function does not change either.
@@ -1144,6 +1156,9 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
             if (!BLS12381.isInfinity(pubkey)) {
                 aggregate = BLS12381.add(aggregate, pubkey);
                 keyCount += 1;
+                bytes32 pubkeyHash = keccak256(abi.encode(pubkey));
+                if (_bls381PubkeyIDs[pubkeyHash] != id)
+                    _bls381PubkeyIDs[pubkeyHash] = id;
             }
             nodeCount += 1;
         }
@@ -1158,7 +1173,10 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     /// replaces it, and loading the key that a node already has leaves the
     /// node unchanged but still emits it in the event, which the network
     /// treats as a confirmation of the key.  Keys are not proven by a proof of
-    /// possession: the owner vouches for them.
+    /// possession: the owner vouches for them.  A key that another node has,
+    /// including one given for another node earlier in the same call, is
+    /// rejected with `BLS381PubkeyAlreadyExists`; the key that a node is given
+    /// in place of another is free for other nodes again.
     ///
     /// After the switch to BLS12-381 this changes nothing: every key given
     /// must be the key that the node already has, or the call reverts with
@@ -1199,16 +1217,24 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
             } else {
                 if (!BLS12381.isValidPubkey(pubkey))
                     revert InvalidBLS381Pubkey(ed25519Pubkey);
+                bytes32 pubkeyHash = keccak256(abi.encode(pubkey));
+                uint64 holder      = _bls381PubkeyIDs[pubkeyHash];
+                if (holder != LIST_SENTINEL && holder != serviceNodeID)
+                    revert BLS381PubkeyAlreadyExists(holder);
                 if (!unchanged) {
-                    if (BLS12381.isInfinity(previous))
+                    if (BLS12381.isInfinity(previous)) {
                         keyCount += 1;
-                    else
+                    } else {
                         aggregate = BLS12381.subtract(aggregate, previous);
+                        delete _bls381PubkeyIDs[keccak256(abi.encode(previous))];
+                    }
                     aggregate = BLS12381.add(aggregate, pubkey);
                     stored[0] = pubkey[0];
                     stored[1] = pubkey[1];
                     stored[2] = pubkey[2];
                 }
+                if (holder != serviceNodeID)
+                    _bls381PubkeyIDs[pubkeyHash] = serviceNodeID;
             }
             unchecked { i += 1; }
         }
