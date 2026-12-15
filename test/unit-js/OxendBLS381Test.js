@@ -2,7 +2,7 @@ const { expect } = require("chai");
 const { ethers, network } = require("hardhat");
 const { time, loadFixture } = require("@nomicfoundation/hardhat-network-helpers");
 const { linkedFactory } = require("../../scripts/linking");
-const bls = require("./bls381.js");
+const bls = require("../../scripts/bls381.js");
 const setup = require("./rewardsSetup.js");
 
 // These values were produced by oxend's own BLS12-381 code (blst), for oxend's localdev network,

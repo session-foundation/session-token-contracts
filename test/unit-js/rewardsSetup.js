@@ -2,7 +2,7 @@
 
 const { ethers, upgrades } = require("hardhat");
 const { linkedFactory, LINKED_LIBRARIES } = require("../../scripts/linking");
-const bls = require("./bls381.js");
+const bls = require("../../scripts/bls381.js");
 const bn254 = require("./bn254.js");
 
 const REWARDS = "contracts/ServiceNodeRewards.sol:ServiceNodeRewards";

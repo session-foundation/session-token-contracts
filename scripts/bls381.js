@@ -4,7 +4,7 @@
 // holding those bytes; the *Bytes functions return the bytes as one value, as they appear in
 // signed messages, and the *Words functions return them split for the contracts.
 
-const { ethers } = require("hardhat");
+const { ethers } = require("ethers");
 const { bls12_381 } = require("@noble/curves/bls12-381.js");
 
 const G1 = bls12_381.G1.Point;

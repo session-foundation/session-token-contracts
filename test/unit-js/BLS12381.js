@@ -1,6 +1,6 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
-const bls = require("./bls381.js");
+const bls = require("../../scripts/bls381.js");
 
 const words = bls.words;
 

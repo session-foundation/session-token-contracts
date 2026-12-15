@@ -1,6 +1,6 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
-const bls = require("./bls381.js");
+const bls = require("../../scripts/bls381.js");
 
 // verifyBN254 takes struct arguments, and the compiler leaves a library function with struct
 // arguments out of the library's JSON ABI, so the rewards contract's BN254 tests exercise it

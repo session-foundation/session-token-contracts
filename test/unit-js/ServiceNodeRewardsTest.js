@@ -5,7 +5,7 @@ const { anyValue } = require("@nomicfoundation/hardhat-chai-matchers/withArgs");
 const { getContractEvent } = require("./util");
 const { linkedFactory, LINKED_LIBRARIES } = require("../../scripts/linking");
 const setup = require("./rewardsSetup.js");
-const bls = require("./bls381.js");
+const bls = require("../../scripts/bls381.js");
 
 describe("ServiceNodeRewards Contract Tests", function () {
     let MockERC20;

@@ -2,7 +2,7 @@ const { expect } = require("chai");
 const { ethers, upgrades } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
 const { anyValue } = require("@nomicfoundation/hardhat-chai-matchers/withArgs");
-const bls = require("./bls381.js");
+const bls = require("../../scripts/bls381.js");
 const setup = require("./rewardsSetup.js");
 const { linkedFactory, LINKED_LIBRARIES } = require("../../scripts/linking");
 
