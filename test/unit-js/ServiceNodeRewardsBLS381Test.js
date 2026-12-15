@@ -826,6 +826,99 @@ describe("ServiceNodeRewards BLS12-381", function () {
         });
     });
 
+    // A BLS12-381 key belongs to at most one node: the network registers only one node per key, so
+    // the contract must not hold two.
+    describe("duplicate BLS12-381 keys", function () {
+        let nodes;
+        const load = (eds, keys) => rewards.loadBLS381Pubkeys(eds, keys);
+        const keyOf = (index) => bls.pubkeyWords(bls.publicKey(bls.secretKey(index)));
+
+        beforeEach(async function () {
+            nodes = await setup.seedNodes(rewards, owner.address, [0, 1, 2, 3, 4]);
+            await (await rewards.start()).wait();
+            await (await rewards.pause()).wait();
+        });
+
+        describe("while loading", function () {
+            it("rejects a key that another node already has", async function () {
+                await (await load([nodes[0].ed25519], [pubkeyWordsOf(nodes[0])])).wait();
+                await expect(load([nodes[1].ed25519], [pubkeyWordsOf(nodes[0])]))
+                    .to.be.revertedWithCustomError(rewards, "BLS381PubkeyAlreadyExists")
+                    .withArgs(nodes[0].id);
+            });
+
+            it("rejects a key given to two nodes in one call", async function () {
+                await expect(load([nodes[0].ed25519, nodes[1].ed25519], [pubkeyWordsOf(nodes[0]), pubkeyWordsOf(nodes[0])]))
+                    .to.be.revertedWithCustomError(rewards, "BLS381PubkeyAlreadyExists")
+                    .withArgs(nodes[0].id);
+            });
+
+            it("accepts a node's own key again", async function () {
+                await (await load([nodes[0].ed25519], [pubkeyWordsOf(nodes[0])])).wait();
+                await expect(load([nodes[0].ed25519, nodes[0].ed25519], [pubkeyWordsOf(nodes[0]), pubkeyWordsOf(nodes[0])]))
+                    .to.emit(rewards, "BLS381PubkeysLoaded");
+            });
+
+            it("frees a node's old key when the node is given another", async function () {
+                await (await load([nodes[0].ed25519], [keyOf(500)])).wait();
+                await (await load([nodes[0].ed25519], [pubkeyWordsOf(nodes[0])])).wait();
+                await expect(load([nodes[1].ed25519], [keyOf(500)])).to.emit(rewards, "BLS381PubkeysLoaded");
+            });
+        });
+
+        describe("after the switch", function () {
+            const joiner = setup.testNode(60);
+
+            beforeEach(async function () {
+                await setup.loadKeys(rewards, nodes);
+                await (await rewards.activateBLS381()).wait();
+                await (await rewards.unpause()).wait();
+                await (await token.approve(rewardsAddress, 2n * setup.STAKING_REQUIREMENT)).wait();
+                await (await token.transfer(rewardsAddress, setup.STAKING_REQUIREMENT)).wait();
+            });
+
+            // Registers `joiner` with the key of test node `index`, signing the proof of possession
+            // with that key.
+            function registerWithKeyOf(index) {
+                const sk = bls.secretKey(index);
+                const pubkey = bls.publicKey(sk);
+                const popSig = bls.signatureWords(
+                    bls.sign(sk, popMessage(pubkey, owner.address, joiner.ed25519), bls.REGISTRATION_DST));
+                return rewards[BLS381.addBLSPublicKey](bls.pubkeyWords(pubkey), popSig, [joiner.ed25519, 0, 0, 0], []);
+            }
+
+            async function remove(fn, dst, node) {
+                await time.increase(MINIMUM_EXIT_AGE);
+                const timestamp = await time.latest();
+                const signature = networkSignature(nodes, [], removalMessage(node.ed25519, timestamp), dst);
+                await (await rewards[fn](node.ed25519, timestamp, signature, [])).wait();
+            }
+
+            it("rejects registering a key that another node has", async function () {
+                await expect(registerWithKeyOf(nodes[1].index))
+                    .to.be.revertedWithCustomError(rewards, "BLS381PubkeyAlreadyExists")
+                    .withArgs(nodes[1].id);
+            });
+
+            it("still rejects a key that another node has after rederiving", async function () {
+                await (await rewards.rederiveTotalNodesAndAggregatePubkey()).wait();
+                await expect(registerWithKeyOf(nodes[4].index))
+                    .to.be.revertedWithCustomError(rewards, "BLS381PubkeyAlreadyExists")
+                    .withArgs(nodes[4].id);
+            });
+
+            it("registers a node's key again after the node exits", async function () {
+                await remove(BLS381.exit, bls.EXIT_DST, nodes[2]);
+                await expect(registerWithKeyOf(nodes[2].index)).to.emit(rewards, "NewServiceNodeV3");
+            });
+
+            it("registers a node's key again after the node is liquidated", async function () {
+                await remove(BLS381.liquidate, bls.LIQUIDATE_DST, nodes[3]);
+                await expect(registerWithKeyOf(nodes[3].index)).to.emit(rewards, "NewServiceNodeV3");
+            });
+        });
+    });
+
     describe("a fresh deployment", function () {
         it("can switch with no nodes and then register nodes", async function () {
             await (await rewards.pause()).wait();
