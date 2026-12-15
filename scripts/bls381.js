@@ -28,6 +28,11 @@ function secretKey(index) {
     return Fr.create(BigInt(ethers.keccak256(ethers.toBeHex(BigInt(index) + 1n, 32))));
 }
 
+/** Returns a new random secret key. */
+function randomSecretKey() {
+    return Fr.fromBytes(bls12_381.utils.randomSecretKey());
+}
+
 function publicKey(sk) {
     return G1.BASE.multiply(sk);
 }
@@ -111,6 +116,7 @@ module.exports = {
     EXIT_DST,
     LIQUIDATE_DST,
     secretKey,
+    randomSecretKey,
     publicKey,
     pubkeyBytes,
     rawPubkeyBytes,
