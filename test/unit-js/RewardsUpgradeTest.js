@@ -168,11 +168,13 @@ describe("Upgrading the rewards contract from the pre-BLS12-381 implementation",
         expect(await rewards.bls381Active()).to.equal(false);
         expect(await rewards.bls381KeyCount()).to.equal(0);
 
-        // The BN254 flows work as before the upgrade.
+        // The BN254 flows work as before the upgrade.  A BN254 reward update is of SESH alone, and
+        // records SESH's lifetime balance in the per-token record.
         await register(setup.testNode(7), []);
         await expect(updateRewards(9_000_000n, [current[0]]))
             .to.emit(rewards, "RewardsBalanceUpdated")
             .withArgs(recipient.address, token.target, 9_000_000n, 5_000_000n);
+        expect((await rewards.recipientBalances(recipient.address, token.target)).rewards).to.equal(9_000_000n);
         await time.increase(MINIMUM_EXIT_AGE);
         await expect(remove(current[2], false)).to.emit(rewards, "ServiceNodeExit");
         await expect(remove(current[2], true)).to.emit(rewards, "ServiceNodeLiquidated");
@@ -194,5 +196,16 @@ describe("Upgrading the rewards contract from the pre-BLS12-381 implementation",
         await expect(rewards[BLS381_UPDATE](recipient.address, balances, signature, []))
             .to.emit(rewards, "RewardsBalanceUpdated")
             .withArgs(recipient.address, token.target, 20_000_000n, 9_000_000n);
+        expect((await rewards.recipientBalances(recipient.address, token.target)).rewards).to.equal(20_000_000n);
+
+        // Lifetime balances only rise, across the BN254 and the BLS12-381 updates.
+        const lower = ethers.solidityPacked(["address", "uint256"], [token.target, 8_000_000n]);
+        const lowerMessage = ethers.solidityPacked(
+            ["uint256", "address", "address", "bytes"],
+            [chainId, await rewards.getAddress(), recipient.address, lower],
+        );
+        const lowerSignature = bls.signatureWords(bls.sign(current.map((node) => node.bls381Sk), lowerMessage, bls.REWARDS_DST));
+        await expect(rewards[BLS381_UPDATE](recipient.address, lower, lowerSignature, []))
+            .to.be.revertedWithCustomError(rewards, "RecipientRewardsTooLow");
     });
 });

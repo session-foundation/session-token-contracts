@@ -89,7 +89,6 @@ const FACTORY_NAME = 'contracts/ServiceNodeContributionFactory.sol:ServiceNodeCo
 const MAX_CODE_SIZE = 24576;
 const PROXY_ADMIN_INTERFACE_VERSION = '5.0.0';
 const PRIVATE_KEY_VARIABLES = ['ARB_PRIVATE_KEY', 'ARB_SEPOLIA_PRIVATE_KEY', 'ETH_PRIVATE_KEY', 'DEVNET_PRIVATE_KEY'];
-const REWARDS_TAG = 'BLS_SIG_TRYANDINCREMENT_REWARDS';
 const GRANDFATHER_WINDOW = 21n * 24n * 60n * 60n;
 const YEAR = 365n * 24n * 60n * 60n;
 const ZERO_KEY = [ethers.ZeroHash, ethers.ZeroHash, ethers.ZeroHash];
@@ -644,8 +643,6 @@ async function rehearseUpgrade(config, { recipients = [], expected = {}, deploye
     : [before.rewards.claimThreshold, before.rewards.currentClaimCycle, before.rewards.currentClaimTotal]);
   check('rewards totalStaked(SESH), the sum of the nodes\' deposits', await rewards.totalStaked(sesh), staked);
   check('rewards totalStaked(newToken)', await rewards.totalStaked(config.newToken), 0n);
-  check('rewards rewardsTag', await rewards.rewardsTag(), ethers.keccak256(ethers.solidityPacked(
-    ['string', 'uint256', 'address'], [REWARDS_TAG, (await ethers.provider.getNetwork()).chainId, config.rewardsProxy])));
   check('rewards grandfatherCutoff', await rewards.grandfatherCutoff(), config.cutoff);
   check('rewards grandfatherWindow', await rewards.grandfatherWindow(), GRANDFATHER_WINDOW);
   check('rewards lastPoolReleaseTrigger', await rewards.lastPoolReleaseTrigger(), 0n);

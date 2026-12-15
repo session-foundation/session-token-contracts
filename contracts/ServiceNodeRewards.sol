@@ -60,7 +60,6 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     uint16  public constant MAX_FEE = ServiceNodeRewardsLib.MAX_FEE;
     // Claims call the pool's `payoutReleased` at most this often
     uint256 public constant POOL_RELEASE_INTERVAL = 12 hours;
-    string  private constant REWARDS_TAG = "BLS_SIG_TRYANDINCREMENT_REWARDS";
 
     // The domain separation tags of the BLS12-381 signatures that the contract verifies.  Each kind
     // of signed message has its own tag, so that a signature of one kind can never be used as
@@ -127,7 +126,6 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         liquidateTag                = buildTag("BLS_SIG_TRYANDINCREMENT_LIQUIDATE");
         hashToG2Tag                 = buildTag("BLS_SIG_HASH_TO_FIELD_TAG");
         signatureExpiry             = 10 minutes;
-        rewardsTag                  = buildTag(REWARDS_TAG);
 
         claimLimits[IERC20(token_)].limit = 1_000_000 * 1e9;
         claimCycle                  = 12 hours;
@@ -171,7 +169,6 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         newToken                     = newToken_;
         newTokenStakingRequirement   = newTokenStakingRequirement_;
         claimLimits[newToken_].limit = newTokenClaimThreshold_;
-        rewardsTag                   = buildTag(REWARDS_TAG);
         grandfatherCutoff            = grandfatherCutoff_;
         grandfatherWindow            = 21 days;
 
@@ -282,8 +279,6 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         uint256 claimed;
     }
     mapping(IERC20 token => ClaimLimit) public claimLimits;
-
-    bytes32 public rewardsTag;
 
     // When a claim last called the pool's `payoutReleased`
     uint256 public lastPoolReleaseTrigger;
@@ -554,28 +549,6 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
 
         validateSignatureOrRevert(ids, blsSignature, abi.encodePacked(rewardTag, recipientAddress, recipientRewards));
         _updateRewards(recipientAddress, designatedToken, recipientRewards);
-    }
-
-    /// @notice Updates the rewards balances of a recipient in several tokens.
-    /// Calling this requires a BLS signature from the network.
-    ///
-    /// @param recipientAddress Address of the recipient to update.
-    /// @param balances The lifetime rewards balances, as signed: per token, its
-    /// address (20 bytes) and the balance (32 bytes, big-endian), in ascending
-    /// token order.  None may be lower than the stored balance, and at least
-    /// one must be higher.
-    /// @param blsSignature 128 byte BLS signature, signed over the tag,
-    /// `recipientAddress` and `balances`.
-    /// @param ids Array of service node IDs that didn't sign the signature
-    /// and are to be excluded from verification.
-    function updateRewardsBalances(
-        address recipientAddress,
-        bytes calldata balances,
-        BLSSignatureParams calldata blsSignature,
-        uint64[] memory ids
-    ) external whenBN254 whenNotPaused whenStarted hasEnoughSigners(ids.length) {
-        _updateRewardsList(recipientAddress, balances);
-        validateSignatureOrRevert(ids, blsSignature, abi.encodePacked(rewardsTag, recipientAddress, balances));
     }
 
     /// @notice Updates the rewards balances of a recipient in several tokens,

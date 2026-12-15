@@ -74,7 +74,6 @@ library ServiceNodeRewardsLib {
         mapping(IERC20 token => uint256 amount) totalStaked;
         mapping(address recipient => mapping(IERC20 token => IServiceNodeRewards.Recipient)) _tokenRecipients;
         mapping(IERC20 token => ServiceNodeRewards.ClaimLimit) claimLimits;
-        bytes32 rewardsTag;
         uint256 lastPoolReleaseTrigger;
         uint256 grandfatherCutoff;
         uint256 grandfatherWindow;
