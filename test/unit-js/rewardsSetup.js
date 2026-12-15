@@ -50,7 +50,7 @@ async function deployRewards(contractName = REWARDS) {
  * that it pays out to is set with `setBeneficiary`.
  */
 async function deployPool(token) {
-    return upgrades.deployProxy(await ethers.getContractFactory("RewardRatePool"),
+    return upgrades.deployProxy(await ethers.getContractFactory("contracts/RewardRatePool.sol:RewardRatePool"),
                                 [ethers.ZeroAddress, await token.getAddress()]);
 }
 

@@ -82,7 +82,7 @@ async function prepareUpgrades(config) {
       throw new Error(`${name} ${address} is not a contract on this network`);
 
   const rewardsName = await fullName(config.rewardsContract || 'contracts/ServiceNodeRewards.sol:ServiceNodeRewards');
-  const poolName = await fullName(config.poolContract || 'RewardRatePool');
+  const poolName = await fullName(config.poolContract || 'contracts/RewardRatePool.sol:RewardRatePool');
 
   const rewardsLibraries = await deployLinkedLibraries(rewardsName);
   const factoryLibraries = await deployLinkedLibraries(FACTORY_NAME);

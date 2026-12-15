@@ -5,7 +5,7 @@ const setup = require("./rewardsSetup.js");
 
 const REWARDS = "contracts/ServiceNodeRewards.sol:ServiceNodeRewards";
 const FACTORY = "contracts/ServiceNodeContributionFactory.sol:ServiceNodeContributionFactory";
-const POOL = "RewardRatePool";
+const POOL = "contracts/RewardRatePool.sol:RewardRatePool";
 const ADMIN_SLOT = "0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103";
 
 // The implementations behind the proxies lock their initialisers when they are deployed, so that

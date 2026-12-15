@@ -65,7 +65,7 @@ async function deployContracts(args = {}, verify = true) {
     const libraryDeployer = signers[1] ?? owner;
 
     // The pool's beneficiary is set below, once ServiceNodeRewards exists
-    const rewardPoolFactoryName = mainnet ? "RewardRatePool" : "TestnetRewardRatePool";
+    const rewardPoolFactoryName = mainnet ? "contracts/RewardRatePool.sol:RewardRatePool" : "TestnetRewardRatePool";
     RewardRatePool = await ethers.getContractFactory(rewardPoolFactoryName);
     rewardRatePool = await upgrades.deployProxy(RewardRatePool, [ethers.ZeroAddress, await tokenContract.getAddress()]);
 

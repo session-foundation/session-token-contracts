@@ -257,7 +257,7 @@ describe("ServiceNodeRewards Contract Tests", function () {
             [owner, operator, contributor] = await ethers.getSigners();
             chainId = (await ethers.provider.getNetwork()).chainId;
             token = await MockERC20.deploy("New Token", "NEW", newReq * 100n);
-            const RewardRatePool = await ethers.getContractFactory("RewardRatePool");
+            const RewardRatePool = await ethers.getContractFactory("contracts/RewardRatePool.sol:RewardRatePool");
             pool = await upgrades.deployProxy(RewardRatePool, [ethers.ZeroAddress, await mockERC20.getAddress()]);
             Rewards = await linkedFactory(REWARDS);
             rewards = await deployFresh();
