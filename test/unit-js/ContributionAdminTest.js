@@ -494,4 +494,66 @@ describe("Multi-contributor contracts with a separate admin", function () {
             expect(await factory.owns(contract.target)).to.equal(true);
         });
     });
+
+    // A new contract goes through the reset path: it clears its reserved contributors and emits
+    // `Reset`, and then sets the node's keys, fee, reserved contributors and finalisation mode.
+    describe("events at creation", function () {
+        const NEW_STAKE = 25_000n * 10n ** 18n;
+
+        // Creates a contract with the factory function `fn` for a new node operated by `op`, from
+        // `creator`, and checks every event that the new contract emitted while it was created.
+        async function expectCreationEvents(fn, creator, op, stake) {
+            const node = setup.testNode(nextNode++);
+            const key = bls.pubkeyWords(bls.publicKey(node.bls381Sk));
+            const nodeParams = [node.ed25519, 1, 2, 7];
+            const reserved = [[op.address, stake / 4n], [reservedContributor.address, stake / 4n]];
+            const forOperator = fn.startsWith("deployFor");
+            const args = [key, popFor(node, op.address), nodeParams, reserved, true];
+            const tx = await factory.connect(creator)[fn](...(forOperator ? [op.address, ...args] : args));
+            const receipt = await tx.wait();
+            const created = receipt.logs
+                .map((log) => factory.interface.parseLog(log))
+                .find((e) => e && e.name === "NewServiceNodeContributionContractV2");
+            const contract = await ethers.getContractAt(CONTRIBUTION, created.args.contributorContract);
+            const events = receipt.logs
+                .filter((log) => log.address === contract.target)
+                .map((log) => contract.interface.parseLog(log))
+                .map((e) => [e.name, e.args]);
+            expect(events).to.deep.equal([
+                ["UpdateReservedContributors", [[]]],
+                ["Reset", []],
+                ["UpdatePubkeysV2", [key, node.ed25519]],
+                ["UpdateFee", [7n]],
+                ["UpdateReservedContributors", [reserved]],
+                ["UpdateManualFinalize", [true]],
+            ]);
+        }
+
+        async function addNewToken() {
+            const newToken = await (await ethers.getContractFactory("MockERC20")).deploy("New Token", "NEW", NEW_STAKE);
+            const Rewards = await linkedFactory(REWARDS);
+            rewards = await upgrades.upgradeProxy(rewards, Rewards, {
+                ...LINKED_LIBRARIES,
+                call: { fn: "initializeV2", args: [newToken.target, NEW_STAKE, NEW_STAKE, 0] },
+            });
+        }
+
+        it("are the same from deploy", async function () {
+            await expectCreationEvents("deploy", operator, operator, STAKE);
+        });
+
+        it("are the same from deployFor", async function () {
+            await expectCreationEvents("deployFor", admin, operator, STAKE);
+        });
+
+        it("are the same from deployNewToken", async function () {
+            await addNewToken();
+            await expectCreationEvents("deployNewToken", operator, operator, NEW_STAKE);
+        });
+
+        it("are the same from deployForNewToken", async function () {
+            await addNewToken();
+            await expectCreationEvents("deployForNewToken", admin, operator, NEW_STAKE);
+        });
+    });
 });
