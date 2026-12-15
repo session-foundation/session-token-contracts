@@ -7,12 +7,14 @@ const LINKED_LIBRARIES = { unsafeAllowLinkedLibraries: true };
  * Deploy every external library that the bytecode of contract `name` links, from `deployer` (the
  * default signer if unset), and return their addresses keyed by each library's fully qualified
  * name, the form that the `libraries` options of `getContractFactory` and of explorer
- * verification take
+ * verification take.  If `transactions` is given, each library's deployment transaction hash is
+ * recorded in it under the same key.
  * @param {string} name
  * @param {*} [deployer]
+ * @param {Object<string, string>} [transactions]
  * @returns {Promise<Object<string, string>>}
  */
-async function deployLinkedLibraries(name, deployer) {
+async function deployLinkedLibraries(name, deployer, transactions) {
     const { linkReferences } = await artifacts.readArtifact(name);
     const libraries = {};
     for (const [source, file] of Object.entries(linkReferences)) {
@@ -20,6 +22,7 @@ async function deployLinkedLibraries(name, deployer) {
             const fullName = `${source}:${library}`;
             const deployed = await (await ethers.getContractFactory(fullName, deployer)).deploy();
             libraries[fullName] = await deployed.getAddress();
+            if (transactions) transactions[fullName] = deployed.deploymentTransaction().hash;
         }
     }
     return libraries;
