@@ -55,11 +55,14 @@ async function deployContracts(args = {}, verify = true) {
         }
     }
 
-    // Get signers.  A second account, when there is one, deploys the helper contracts, so the
-    // contract addresses that the oxen-core devnet and the C++ tests expect don't change.
+    // A second account, on a network that has one, deploys the linked libraries of the rewards
+    // contract and the contribution factory, so that the libraries do not use up the owner's
+    // nonces.  The contracts that the owner deploys then keep the addresses that they had before
+    // the libraries existed: a local devnet and the C++ tests expect the rewards contract at its
+    // address.
     const signers = await ethers.getSigners();
     [owner] = signers;
-    const helperDeployer = signers[1] ?? owner;
+    const libraryDeployer = signers[1] ?? owner;
 
     // The pool's beneficiary is set below, once ServiceNodeRewards exists
     const rewardPoolFactoryName = mainnet ? "RewardRatePool" : "TestnetRewardRatePool";
@@ -68,14 +71,22 @@ async function deployContracts(args = {}, verify = true) {
 
     await tokenContract.transfer(rewardRatePool, POOL_INITIAL);
 
-    // Deploy the ServiceNodeRewards contract
+    // Deploy the ServiceNodeRewards contract.  The contracts under contracts/test/legacy have the
+    // same names as the current contracts, so those names have to be given in full.
     let serviceNodeRewardsDeployContract;
     if (mainnet) {
-        serviceNodeRewardsDeployContract = "ServiceNodeRewards";
+        serviceNodeRewardsDeployContract = "contracts/ServiceNodeRewards.sol:ServiceNodeRewards";
     } else {
         serviceNodeRewardsDeployContract = local_devnet ? "LocalDevnetServiceNodeRewards" : "TestnetServiceNodeRewards";
     }
-    ServiceNodeRewardsMaster = await linkedFactory(serviceNodeRewardsDeployContract, helperDeployer);
+
+    // The rewards contract verifies signatures through a linked library, which keeps the contract
+    // under the code size limit, so the library has to be deployed before the contract.
+    const signatureVerifier = await (await ethers.getContractFactory("SignatureVerifier", libraryDeployer)).deploy();
+    await signatureVerifier.waitForDeployment();
+    const rewardsLibraries = { SignatureVerifier: await signatureVerifier.getAddress() };
+
+    ServiceNodeRewardsMaster = await ethers.getContractFactory(serviceNodeRewardsDeployContract, { libraries: rewardsLibraries });
 
     serviceNodeRewards = await upgrades.deployProxy(ServiceNodeRewardsMaster,[
         await tokenContract.getAddress(),  // token address
@@ -88,7 +99,7 @@ async function deployContracts(args = {}, verify = true) {
     ], LINKED_LIBRARIES);
     await serviceNodeRewards.waitForDeployment();
 
-    snContributionContractFactory = await linkedFactory("ServiceNodeContributionFactory", helperDeployer);
+    snContributionContractFactory = await linkedFactory("contracts/ServiceNodeContributionFactory.sol:ServiceNodeContributionFactory", libraryDeployer);
     snContributionFactory         = await upgrades.deployProxy(snContributionContractFactory,
                                                                [await serviceNodeRewards.getAddress()],
                                                                LINKED_LIBRARIES);
@@ -101,6 +112,12 @@ async function deployContracts(args = {}, verify = true) {
         chalk.cyan(`ERC20 Contract`),
         'deployed to:',
         chalk.greenBright(await tokenContract.getAddress()),
+    )
+    console.log(
+        '  ',
+        chalk.cyan(`Signature Verifier Library`),
+        'deployed to:',
+        chalk.greenBright(rewardsLibraries.SignatureVerifier),
     )
     console.log(
         '  ',
@@ -148,12 +165,22 @@ async function deployContracts(args = {}, verify = true) {
           });
       } catch (error) {}
 
+      console.log(chalk.yellow("\n--- Verifying signatureVerifier ---\n"));
+      try {
+          await hre.run("verify:verify", {
+              address: rewardsLibraries.SignatureVerifier,
+              constructorArguments: [],
+              force: true,
+          });
+      } catch (error) {}
+
       console.log(chalk.yellow("\n--- Verifying serviceNodeRewards ---\n"));
       serviceNodeRewards.waitForDeployment();
       try {
           await hre.run("verify:verify", {
               address: await serviceNodeRewards.getAddress(),
               constructorArguments: [],
+              libraries: rewardsLibraries,
               force: true,
           });
       } catch (error) {}

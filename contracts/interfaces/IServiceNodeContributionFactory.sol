@@ -7,11 +7,24 @@ interface IServiceNodeContributionFactory {
     function stakingRewardsContract()   external view returns (IServiceNodeRewards);
     function deployedContracts(address) external view returns (bool);
 
-    function deploy(BN256G1.G1Point calldata key,
-                    IServiceNodeRewards.BLSSignatureParams calldata sig,
+    function deploy(bytes32[3] calldata key,
+                    bytes32[6] calldata sig,
                     IServiceNodeRewards.ServiceNodeParams calldata params,
                     IServiceNodeRewards.ReservedContributor[] calldata reserved,
                     bool manualFinalize) external returns (address result);
+
+    function deployNewToken(bytes32[3] calldata key,
+                            bytes32[6] calldata sig,
+                            IServiceNodeRewards.ServiceNodeParams calldata params,
+                            IServiceNodeRewards.ReservedContributor[] calldata reserved,
+                            bool manualFinalize) external returns (address result);
+
+    function deployFor(address operator,
+                       bytes32[3] calldata key,
+                       bytes32[6] calldata sig,
+                       IServiceNodeRewards.ServiceNodeParams calldata params,
+                       IServiceNodeRewards.ReservedContributor[] calldata reserved,
+                       bool manualFinalize) external returns (address result);
 
     function owns(address contractAddress) external view returns (bool);
 }

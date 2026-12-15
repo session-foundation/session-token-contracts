@@ -19,9 +19,10 @@ contract TestnetServiceNodeRewards is ServiceNodeRewards {
     function exitNodeBySNID(uint64[] calldata ids) external onlyOwner {
         uint256 idsLength = ids.length;
         for (uint256 i = 0; i < idsLength; ) {
-            uint64 serviceNodeID = ids[i];
-            require(_serviceNodes[serviceNodeID].operator != address(0));
-            _exitBLSPublicKey(serviceNodeID, _serviceNodes[serviceNodeID].deposit);
+            uint64 serviceNodeID   = ids[i];
+            ServiceNode storage sn = _serviceNodes[serviceNodeID];
+            require(sn.operator != address(0));
+            _exitBLSPublicKey(serviceNodeID, sn.deposit, false);
             unchecked { i += 1; }
         }
     }

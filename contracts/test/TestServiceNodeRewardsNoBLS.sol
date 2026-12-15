@@ -7,5 +7,5 @@ import "../ServiceNodeRewards.sol";
 contract TestServiceNodeRewardsNoBLS is ServiceNodeRewards {
     function _validateProofOfPossession(BN256G1.G1Point memory, BLSSignatureParams memory, address, uint256) internal pure override {}
 
-    function validateSignatureOrRevert(uint64[] memory, BLSSignatureParams memory, BN256G2.G2Point memory) internal pure override {}
+    function validateSignatureOrRevert(uint64[] memory, BLSSignatureParams memory, bytes memory) internal pure override {}
 }

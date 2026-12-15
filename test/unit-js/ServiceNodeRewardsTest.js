@@ -4,6 +4,7 @@ const { time } = require("@nomicfoundation/hardhat-network-helpers");
 const { anyValue } = require("@nomicfoundation/hardhat-chai-matchers/withArgs");
 const { getContractEvent } = require("./util");
 const { linkedFactory, LINKED_LIBRARIES } = require("../../scripts/linking");
+const setup = require("./rewardsSetup.js");
 
 async function verifySeedData(contractSN, seedEntry) {
     expect(contractSN.blsPubkey[0]).to.equal(BigInt(seedEntry.blsPubkey.X));
@@ -39,8 +40,7 @@ describe("ServiceNodeRewards Contract Tests", function () {
         // Get signers
         [owner, foundationPool] = await ethers.getSigners();
 
-        ServiceNodeRewardsMaster = await linkedFactory("ServiceNodeRewards");
-        serviceNodeRewards = await upgrades.deployProxy(ServiceNodeRewardsMaster, 
+        serviceNodeRewards = await upgrades.deployProxy(await linkedFactory("contracts/ServiceNodeRewards.sol:ServiceNodeRewards"),
             [ await mockERC20.getAddress(),              // token address
             await foundationPool.getAddress(),         // foundation pool address
             staking_req,                    // testnet staking requirement
@@ -6551,7 +6551,9 @@ describe("ServiceNodeRewards Contract Tests", function () {
                         "contributors": contrib_array,
                     });
                 }
-                let tx = await contract.seedPublicKeyList(seed_sns);
+                // Each batch needs about 21M gas, but hardhat sends a transaction that has no
+                // explicit gas limit with only 2^24 gas.
+                let tx = await contract.seedPublicKeyList(seed_sns, { gasLimit: 30_000_000 });
 
                 let receipt = await tx.wait();
                 totalgas += receipt.gasUsed;
@@ -6591,6 +6593,10 @@ describe("ServiceNodeRewards Contract Tests", function () {
     // These tests verify that staking requirements get checked if you bypass the multi-contrib
     // helper and submit directly into the rewards contract.
     describe("Direct rewards contract multi-contributor", function () {
+        // addBLSPublicKey is overloaded with a BLS12-381 version taking the same number of
+        // arguments, so ethers needs the full signature.
+        const ADD_BN254_PUBLIC_KEY =
+            "addBLSPublicKey((uint256,uint256),(uint256,uint256,uint256,uint256),(uint256,uint256,uint256,uint16),((address,address),uint256)[])";
         let submitter;
         let contributor;
         let contr_addr;
@@ -6648,7 +6654,7 @@ describe("ServiceNodeRewards Contract Tests", function () {
         // we get that far we consider it successful.
 
         it("allows 30% operator stake", async function () {
-            await expect(serviceNodeRewards.connect(submitter).addBLSPublicKey(
+            await expect(serviceNodeRewards.connect(submitter)[ADD_BN254_PUBLIC_KEY](
                 blsPubkey,
                 blsSig,
                 snParams,
@@ -6656,7 +6662,7 @@ describe("ServiceNodeRewards Contract Tests", function () {
         });
 
         it("allows 25% operator stake", async function () {
-            await expect(serviceNodeRewards.connect(submitter).addBLSPublicKey(
+            await expect(serviceNodeRewards.connect(submitter)[ADD_BN254_PUBLIC_KEY](
                 blsPubkey,
                 blsSig,
                 snParams,
@@ -6664,7 +6670,7 @@ describe("ServiceNodeRewards Contract Tests", function () {
         });
 
         it("rejects 24% operator stake", async function () {
-            await expect(serviceNodeRewards.connect(submitter).addBLSPublicKey(
+            await expect(serviceNodeRewards.connect(submitter)[ADD_BN254_PUBLIC_KEY](
                 blsPubkey,
                 blsSig,
                 snParams,
@@ -6672,7 +6678,7 @@ describe("ServiceNodeRewards Contract Tests", function () {
         });
 
         it("rejects too little staked", async function () {
-            await expect(serviceNodeRewards.connect(submitter).addBLSPublicKey(
+            await expect(serviceNodeRewards.connect(submitter)[ADD_BN254_PUBLIC_KEY](
                 blsPubkey,
                 blsSig,
                 snParams,
@@ -6680,7 +6686,7 @@ describe("ServiceNodeRewards Contract Tests", function () {
         });
 
         it("rejects too much staked", async function () {
-            await expect(serviceNodeRewards.connect(submitter).addBLSPublicKey(
+            await expect(serviceNodeRewards.connect(submitter)[ADD_BN254_PUBLIC_KEY](
                 blsPubkey,
                 blsSig,
                 snParams,
@@ -7069,6 +7075,79 @@ describe("ServiceNodeRewards Contract Tests", function () {
                 await expect(reset).not.to.emit(jar, "RefundedNotGrandfathered");
                 expect(await mockERC20.balanceOf(await jar.getAddress())).to.equal(0n);
             });
+        });
+    });
+
+    describe("The point at infinity as a BN254 key or signature", function () {
+        const update = "updateRewardsBalance(address,uint256,(uint256,uint256,uint256,uint256),uint64[])";
+        const validate =
+            "validateProofOfPossession((uint256,uint256),(uint256,uint256,uint256,uint256),address,uint256)";
+        const exit = "exitBLSPublicKeyWithSignature((uint256,uint256),uint256,(uint256,uint256,uint256,uint256),uint64[])";
+        const liquidate =
+            "liquidateBLSPublicKeyWithSignature((uint256,uint256),uint256,(uint256,uint256,uint256,uint256),uint64[])";
+        const infinitySignature = { sigs0: 0, sigs1: 0, sigs2: 0, sigs3: 0 };
+        const infinityKey = { X: 0, Y: 0 };
+
+        beforeEach(async function () {
+            await serviceNodeRewards.start();
+        });
+
+        it("rejects an all-zero signature of a reward update when there are no nodes", async function () {
+            expect(await serviceNodeRewards.totalNodes()).to.equal(0);
+            await expect(serviceNodeRewards[update](owner.address, 1, infinitySignature, []))
+                .to.be.revertedWithCustomError(serviceNodeRewards, "InvalidBLSSignature")
+                .withArgs([0, 0]);
+        });
+
+        it("rejects an all-zero proof of possession of the zero key", async function () {
+            await expect(
+                serviceNodeRewards[validate](infinityKey, infinitySignature, owner.address, 1),
+            ).to.be.revertedWithCustomError(serviceNodeRewards, "InvalidBLSProofOfPossession");
+        });
+
+        it("cannot reach a signed exit or liquidation when there are no nodes", async function () {
+            for (const fn of [exit, liquidate]) {
+                await expect(serviceNodeRewards[fn](infinityKey, 0, infinitySignature, []))
+                    .to.be.revertedWithCustomError(serviceNodeRewards, "BLSPubkeyDoesNotExist");
+            }
+        });
+    });
+
+    describe("Counting signers", function () {
+        it("counts no signers when more non-signers are listed than there are nodes", async function () {
+            await setup.seedNodes(serviceNodeRewards, owner.address, [0, 1, 2, 3]);
+            await serviceNodeRewards.start();
+            const sig = { sigs0: 1, sigs1: 2, sigs2: 3, sigs3: 4 };
+            const update = "updateRewardsBalance(address,uint256,(uint256,uint256,uint256,uint256),uint64[])";
+            // 4 nodes allow one non-signer, so 3 signers are required.
+            await expect(serviceNodeRewards[update](owner.address, 1, sig, [1, 2, 3, 4, 5]))
+                .to.be.revertedWithCustomError(serviceNodeRewards, "InsufficientBLSSignatures")
+                .withArgs(0, 3);
+        });
+    });
+
+    describe("Rederiving the aggregate public key", function () {
+        // The storage slots of `_aggregatePubkey`'s X and Y in the contract's storage layout.
+        const AGGREGATE_X_SLOT = 19;
+        const AGGREGATE_Y_SLOT = 20;
+
+        it("resets a stale aggregate when there are no nodes", async function () {
+            // A stale aggregate cannot arise through the contract's functions, which keep it in step
+            // with the node list, so this writes one, the G1 generator, directly into storage.
+            const address = await serviceNodeRewards.getAddress();
+            for (const [slot, value] of [[AGGREGATE_X_SLOT, 1], [AGGREGATE_Y_SLOT, 2]]) {
+                await network.provider.send("hardhat_setStorageAt", [
+                    address,
+                    ethers.toQuantity(slot),
+                    ethers.toBeHex(value, 32),
+                ]);
+            }
+            expect(await serviceNodeRewards.aggregatePubkey()).to.deep.equal([1n, 2n]);
+            expect(await serviceNodeRewards.totalNodes()).to.equal(0);
+
+            await (await serviceNodeRewards.rederiveTotalNodesAndAggregatePubkey()).wait();
+            expect(await serviceNodeRewards.aggregatePubkey()).to.deep.equal([0n, 0n]);
+            expect(await serviceNodeRewards.totalNodes()).to.equal(0);
         });
     });
 });

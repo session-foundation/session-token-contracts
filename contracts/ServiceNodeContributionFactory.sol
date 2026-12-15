@@ -18,7 +18,19 @@ contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeabl
     mapping(address => bool) public deployedContracts;
 
     // Events
-    event NewServiceNodeContributionContract(address indexed contributorContract, uint256 serviceNodePubkey, address operator);
+    /// @notice A multi-contrib contract was created.  `admin` is the account
+    /// that created it and configures it, and `operator` the account that runs
+    /// the node; they are the same for a contract created with `deploy`.
+    event NewServiceNodeContributionContractV2(
+        address indexed contributorContract,
+        uint256 serviceNodePubkey,
+        address indexed operator,
+        address indexed admin
+    );
+
+    // Errors
+    /// @notice `deployFor` was given the zero address as the operator.
+    error OperatorIsZeroAddress();
 
     function initialize(address _stakingRewardsContract) public initializer {
         stakingRewardsContract = IServiceNodeRewards(_stakingRewardsContract);
@@ -26,34 +38,61 @@ contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeabl
         __Pausable_init();
     }
 
-    /// @notice Create a new multi-contrib contract, tracked by this factory.
+    /// @notice Create a new multi-contrib contract, tracked by this factory,
+    /// whose operator and admin are both the caller.  This is `deployFor` with
+    /// the caller as the operator.
     /// @return result The address of the new multi-contrib contract
-    function deploy(BN256G1.G1Point calldata key,
-                    IServiceNodeRewards.BLSSignatureParams calldata sig,
+    function deploy(bytes32[3] calldata key,
+                    bytes32[6] calldata sig,
                     IServiceNodeRewards.ServiceNodeParams calldata params,
                     IServiceNodeRewards.ReservedContributor[] calldata reserved,
                     bool manualFinalize
-    ) external whenNotPaused returns (address result) {
-        return _deploy(key, sig, params, reserved, manualFinalize, false);
+    ) external returns (address result) {
+        result = _deploy(msg.sender, key, sig, params, reserved, manualFinalize, false);
     }
 
     /// @notice As `deploy`, for a node staked in the rewards contract's `newToken`.
-    function deployNewToken(BN256G1.G1Point calldata key,
-                            IServiceNodeRewards.BLSSignatureParams calldata sig,
+    function deployNewToken(bytes32[3] calldata key,
+                            bytes32[6] calldata sig,
                             IServiceNodeRewards.ServiceNodeParams calldata params,
                             IServiceNodeRewards.ReservedContributor[] calldata reserved,
                             bool manualFinalize
-    ) external whenNotPaused returns (address result) {
-        return _deploy(key, sig, params, reserved, manualFinalize, true);
+    ) external returns (address result) {
+        result = _deploy(msg.sender, key, sig, params, reserved, manualFinalize, true);
     }
 
-    function _deploy(BN256G1.G1Point calldata key,
-                     IServiceNodeRewards.BLSSignatureParams calldata sig,
-                     IServiceNodeRewards.ServiceNodeParams calldata params,
-                     IServiceNodeRewards.ReservedContributor[] calldata reserved,
+    /// @notice Create a new multi-contrib contract, tracked by this factory,
+    /// whose operator is `operator` and whose admin is the caller.  Anyone may
+    /// call this, naming any operator: the operator still has to make the
+    /// first contribution itself, and can always withdraw before finalisation.
+    /// This lets the controller of a token vesting contract create a contract
+    /// that the vesting contract operates, which it cannot do itself.
+    ///
+    /// The contract holds a BLS12-381 key and proof of possession, which must
+    /// name `operator`, so this reverts until the rewards contract has switched
+    /// to BLS12-381 signatures.
+    /// @return result The address of the new multi-contrib contract
+    function deployFor(address operator,
+                       bytes32[3] calldata key,
+                       bytes32[6] calldata sig,
+                       IServiceNodeRewards.ServiceNodeParams calldata params,
+                       IServiceNodeRewards.ReservedContributor[] calldata reserved,
+                       bool manualFinalize
+    ) external returns (address result) {
+        result = _deploy(operator, key, sig, params, reserved, manualFinalize, false);
+    }
+
+    function _deploy(address operator,
+                     bytes32[3] memory key,
+                     bytes32[6] memory sig,
+                     IServiceNodeRewards.ServiceNodeParams memory params,
+                     IServiceNodeRewards.ReservedContributor[] memory reserved,
                      bool manualFinalize,
                      bool inNewToken
-    ) private returns (address result) {
+    ) private whenNotPaused returns (address result) {
+        if (operator == address(0))
+            revert OperatorIsZeroAddress();
+
         result = address(ServiceNodeContributionDeployer.deploy(
             address(stakingRewardsContract),
             stakingRewardsContract.maxContributors(),
@@ -61,13 +100,13 @@ contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeabl
             sig,
             params,
             reserved,
+            operator,
             msg.sender,
             manualFinalize,
             inNewToken
         ));
         deployedContracts[result] = true;
-        emit NewServiceNodeContributionContract(result, params.serviceNodePubkey, msg.sender);
-        return result;
+        emit NewServiceNodeContributionContractV2(result, params.serviceNodePubkey, operator, msg.sender);
     }
 
     /// @notice Pause to prevent new multi-contrib contracts being deployed

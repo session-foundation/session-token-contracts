@@ -89,6 +89,15 @@ interface IServiceNodeRewards {
     function serviceNodes(uint64) external view returns (ServiceNode memory);
     function serviceNodeIDs(bytes memory) external view returns (uint64);
     function allServiceNodeIDs() external view returns (uint64[] memory ids, BN256G1.G1Point[] memory pubkeys);
+    function allServiceNodeIDsV2() external view returns (
+        uint64[] memory ids,
+        uint256[] memory ed25519Pubkeys,
+        bytes32[3][] memory bls381Pubkeys
+    );
+    function bls381Active() external view returns (bool);
+    function bls381KeyCount() external view returns (uint256);
+    function bls381AggregatePubkey() external view returns (bytes32[3] memory);
+    function bls381Pubkey(uint64 serviceNodeID) external view returns (bytes32[3] memory);
     function stakingRequirement() external view returns (uint256);
     function newToken() external view returns (IERC20);
     function newTokenStakingRequirement() external view returns (uint256);
@@ -100,6 +109,13 @@ interface IServiceNodeRewards {
         address recipientAddress,
         uint256 recipientRewards,
         BLSSignatureParams calldata blsSignature,
+        uint64[] memory ids
+    ) external;
+
+    function updateRewardsBalances(
+        address recipientAddress,
+        bytes calldata balances,
+        bytes32[6] calldata blsSignature,
         uint64[] memory ids
     ) external;
 
@@ -119,12 +135,36 @@ interface IServiceNodeRewards {
         ServiceNodeParams memory serviceNodeParams,
         Contributor[] memory contributors
     ) external;
+    function addBLSPublicKey(
+        bytes32[3] calldata blsPubkey,
+        bytes32[6] calldata blsSignature,
+        ServiceNodeParams memory serviceNodeParams,
+        Contributor[] memory contributors
+    ) external;
+    function addBLSPublicKeyNewToken(
+        bytes32[3] calldata blsPubkey,
+        bytes32[6] calldata blsSignature,
+        ServiceNodeParams memory serviceNodeParams,
+        Contributor[] memory contributors
+    ) external;
     function validateProofOfPossession(BN256G1.G1Point memory blsPubkey, BLSSignatureParams memory blsSignature, address caller, uint256 serviceNodePubkey) external;
+    function validateProofOfPossession(
+        bytes32[3] calldata blsPubkey,
+        bytes32[6] calldata blsSignature,
+        address caller,
+        uint256 serviceNodePubkey
+    ) external view;
     function initiateExitBLSPublicKey(uint64 serviceNodeID) external;
     function exitBLSPublicKeyWithSignature(
         BN256G1.G1Point calldata blsPubkey,
         uint256 timestamp,
         BLSSignatureParams calldata blsSignature,
+        uint64[] memory ids
+    ) external;
+    function exitBLSPublicKeyWithSignature(
+        uint256 ed25519Pubkey,
+        uint256 timestamp,
+        bytes32[6] calldata blsSignature,
         uint64[] memory ids
     ) external;
     function exitBLSPublicKeyAfterWaitTime(uint64 serviceNodeID) external;
@@ -134,7 +174,15 @@ interface IServiceNodeRewards {
         BLSSignatureParams calldata blsSignature,
         uint64[] memory ids
     ) external;
+    function liquidateBLSPublicKeyWithSignature(
+        uint256 ed25519Pubkey,
+        uint256 timestamp,
+        bytes32[6] calldata blsSignature,
+        uint64[] memory ids
+    ) external;
     function seedPublicKeyList(SeedServiceNode[] calldata nodes) external;
+    function loadBLS381Pubkeys(uint256[] calldata ed25519Pubkeys, bytes32[3][] calldata bls381Pubkeys) external;
+    function activateBLS381() external;
     function rederiveTotalNodesAndAggregatePubkey() external;
     function start() external;
 }

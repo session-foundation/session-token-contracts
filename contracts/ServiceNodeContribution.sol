@@ -19,6 +19,19 @@ import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 ///
 /// This contract supports revoking of the contract prior to finalisation,
 /// refunding the contribution to the contributors and the operator.
+///
+/// The node's BLS key is a BLS12-381 key, so this contract can only register a
+/// node after the rewards contract has switched to BLS12-381 signatures.
+///
+/// The contract has two roles, both fixed when it is created.  The `operator`
+/// runs the node: it must make the first contribution, and it can withdraw at
+/// any time before finalisation, which resets the contract and refunds every
+/// contributor.  The `admin` configures the contract: it sets the node's keys,
+/// fee, reserved contributors and finalisation mode, finalizes, resets and
+/// rescues tokens.  A contract created with the factory's `deploy` has the same
+/// address in both roles.  `deployFor` creates one whose operator is another
+/// address, such as a token vesting contract, which can contribute and withdraw
+/// but cannot configure a contract itself.
 contract ServiceNodeContribution is Shared, IServiceNodeContribution {
     // Definitions
     using SafeERC20 for IERC20;
@@ -31,12 +44,13 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
     bool                                          public immutable inNewToken;
 
     // Service Node
-    BN256G1.G1Point                               public blsPubkey;
+    bytes32[3]                                    private _blsPubkey;
     IServiceNodeRewards.ServiceNodeParams         public _serviceNodeParams;
-    IServiceNodeRewards.BLSSignatureParams        public _blsSignature;
+    bytes32[6]                                    private _blsSignature;
 
     // Contributions
     address                                       public immutable operator;
+    address                                       public immutable admin;
     mapping(address stakerAddr => uint256 amount) public           contributions;
     mapping(address stakerAddr => uint256 amount) public           contributionTimestamp;
     IServiceNodeRewards.Staker[]                  public           _contributorAddresses;
@@ -53,7 +67,7 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
 
     // Prevents the contract from automatically invoking `finalize` when a
     // contribution to the contract fulfills the staking requirement. When true,
-    // the operator must manually invoke `finalize` which transfers the stake
+    // the admin must manually invoke `finalize` which transfers the stake
     // and registers the node to the `stakingRewardsContract`
     //
     // By default, this flag is false which makes the finalize step
@@ -62,9 +76,9 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
     bool public manualFinalize;
 
     // Modifiers
-    modifier onlyOperator() {
-        if (msg.sender != operator)
-            revert OnlyOperatorIsAuthorised(msg.sender, operator);
+    modifier onlyAdmin() {
+        if (msg.sender != admin)
+            revert OnlyAdminIsAuthorised(msg.sender, admin);
         _;
     }
 
@@ -82,17 +96,20 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
     ///
     /// @param _stakingRewardsContract Address of the staking rewards contract.
     /// @param _maxContributors Maximum number of contributors allowed.
-    /// @param key 64 byte BLS public key for the node.
-    /// @param sig 128 byte BLS proof-of-posession signature that proves the
-    /// caller knows the secret component of `key`.
+    /// @param key 96 byte BLS12-381 public key for the node.
+    /// @param sig 192 byte BLS12-381 proof-of-posession signature that proves
+    /// the caller knows the secret component of `key`.
     /// @param params Node registration parameters including the Ed25519 public
-    /// key, a signature and the fee the operator is charging.
+    /// key, its "v2" signature (of the Ed25519 public key followed by `key`)
+    /// and the fee the operator is charging.
     /// @param reserved The new array of reserved contributors with their
     /// proportion of stake they must fulfill in the node.
-    /// @param _operator The owner and operator of the node that will be
-    /// deployed from this multi-contribution contract and consequently the
-    /// recipient of the operator fee and admin access control of the
-    /// multi-contribution contract.
+    /// @param _operator The operator of the node that will be deployed from
+    /// this multi-contribution contract and consequently the recipient of the
+    /// operator fee.  It must make the first contribution, and the proof of
+    /// possession `sig` must name it as the operator.
+    /// @param _admin The account that configures this contract; see the
+    /// contract description.
     /// @param _manualFinalize Configure if the contract automatically (or does
     /// not) finalize the contract upon receipt of a contribution that
     /// funds the total required staking requirement of the contract.
@@ -102,11 +119,12 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
     constructor(
         address _stakingRewardsContract,
         uint256 _maxContributors,
-        BN256G1.G1Point memory key,
-        IServiceNodeRewards.BLSSignatureParams memory sig,
+        bytes32[3] memory key,
+        bytes32[6] memory sig,
         IServiceNodeRewards.ServiceNodeParams memory params,
         IServiceNodeRewards.ReservedContributor[] memory reserved,
         address _operator,
+        address _admin,
         bool _manualFinalize,
         bool _inNewToken
     ) nzAddr(_stakingRewardsContract) nzUint(_maxContributors) {
@@ -120,7 +138,12 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
             revert NewTokenNotSet();
         maxContributors        = _maxContributors;
         operator               = _operator;
-        _resetAndUpdate(key, sig, params, reserved, _manualFinalize);
+        admin                  = _admin;
+
+        // A new contract has nothing to refund, but it goes through the reset path all the same, so
+        // that it emits the same events, starting with `Reset`, as a contract that is reset and
+        // reconfigured with `resetUpdate`.
+        _resetUpdate(key, sig, params, reserved, _manualFinalize);
     }
 
     //////////////////////////////////////////////////////////////
@@ -129,14 +152,14 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
     //                                                          //
     //////////////////////////////////////////////////////////////
 
-    function updateManualFinalize(bool value) external onlyOperator { _updateManualFinalize(value); }
+    function updateManualFinalize(bool value) external onlyAdmin { _updateManualFinalize(value); }
 
     function _updateManualFinalize(bool value) private {
         manualFinalize = value;
         emit UpdateManualFinalize(value);
     }
 
-    function updateFee(uint16 fee) external onlyOperator { _updateFee(fee); }
+    function updateFee(uint16 fee) external onlyAdmin { _updateFee(fee); }
 
     function _updateFee(uint16 fee) private requireWaitForOperatorContribStatus {
         if (fee > MAX_FEE)
@@ -146,35 +169,36 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         emit UpdateFee(fee);
     }
 
-    function updatePubkeys(BN256G1.G1Point memory newBLSPubkey,
-                           IServiceNodeRewards.BLSSignatureParams memory newBLSSig,
+    function updatePubkeys(bytes32[3] memory newBLSPubkey,
+                           bytes32[6] memory newBLSSig,
                            uint256 ed25519Pubkey,
                            uint256 ed25519Sig0,
-                           uint256 ed25519Sig1) external onlyOperator {
+                           uint256 ed25519Sig1) external onlyAdmin {
         _updatePubkeys(newBLSPubkey, newBLSSig, ed25519Pubkey, ed25519Sig0, ed25519Sig1);
     }
 
-    function _updatePubkeys(BN256G1.G1Point memory newBLSPubkey,
-                            IServiceNodeRewards.BLSSignatureParams memory newBLSSig,
+    function _updatePubkeys(bytes32[3] memory newBLSPubkey,
+                            bytes32[6] memory newBLSSig,
                             uint256 ed25519Pubkey,
                             uint256 ed25519Sig0,
                             uint256 ed25519Sig1) private requireWaitForOperatorContribStatus {
         stakingRewardsContract.validateProofOfPossession(newBLSPubkey, newBLSSig, operator, ed25519Pubkey);
 
         // NOTE: Update BLS keys
-        blsPubkey                                = newBLSPubkey;
+        _blsPubkey                               = newBLSPubkey;
         _blsSignature                            = newBLSSig;
 
         // NOTE: Update Ed25519 keys
         _serviceNodeParams.serviceNodePubkey     = ed25519Pubkey;
         _serviceNodeParams.serviceNodeSignature1 = ed25519Sig0;
         _serviceNodeParams.serviceNodeSignature2 = ed25519Sig1;
+
         _requireRegistrable();
 
-        emit UpdatePubkeys(newBLSPubkey, ed25519Pubkey);
+        emit UpdatePubkeysV2(newBLSPubkey, ed25519Pubkey);
     }
 
-    function updateReservedContributors(IServiceNodeRewards.ReservedContributor[] memory reserved) external onlyOperator {
+    function updateReservedContributors(IServiceNodeRewards.ReservedContributor[] memory reserved) external onlyAdmin {
         _updateReservedContributors(reserved);
     }
 
@@ -357,7 +381,7 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         }
     }
 
-    function finalize() external onlyOperator { _finalize(); }
+    function finalize() external onlyAdmin { _finalize(); }
 
     function _finalize() private {
         if (status != Status.WaitForFinalized)
@@ -386,9 +410,9 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         // NOTE: Transfer tokens and register the node on the `stakingRewardsContract`
         TOKEN.approve(address(stakingRewardsContract), stakingRequirement);
         if (inNewToken)
-            stakingRewardsContract.addBLSPublicKeyNewToken(blsPubkey, _blsSignature, _serviceNodeParams, contributors);
+            stakingRewardsContract.addBLSPublicKeyNewToken(_blsPubkey, _blsSignature, _serviceNodeParams, contributors);
         else
-            stakingRewardsContract.addBLSPublicKey(blsPubkey, _blsSignature, _serviceNodeParams, contributors);
+            stakingRewardsContract.addBLSPublicKey(_blsPubkey, _blsSignature, _serviceNodeParams, contributors);
     }
 
     function _currentRequirement() private view returns (uint256) {
@@ -412,7 +436,7 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
             revert NotGrandfathered(_serviceNodeParams.serviceNodePubkey);
     }
 
-    function reset() external onlyOperator { _reset(); }
+    function reset() external onlyAdmin { _reset(); }
 
     /// @notice See `reset`
     function _reset() private {
@@ -443,25 +467,35 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         emit Reset();
     }
 
-    function resetUpdateAndContribute(BN256G1.G1Point memory key,
-                                      IServiceNodeRewards.BLSSignatureParams memory sig,
+    function resetUpdate(bytes32[3] memory key,
+                         bytes32[6] memory sig,
+                         IServiceNodeRewards.ServiceNodeParams memory params,
+                         IServiceNodeRewards.ReservedContributor[] memory reserved,
+                         bool _manualFinalize) external onlyAdmin {
+        _resetUpdate(key, sig, params, reserved, _manualFinalize);
+    }
+
+    function resetUpdateAndContribute(bytes32[3] memory key,
+                                      bytes32[6] memory sig,
                                       IServiceNodeRewards.ServiceNodeParams memory params,
                                       IServiceNodeRewards.ReservedContributor[] memory reserved,
                                       bool _manualFinalize,
                                       address beneficiary,
-                                      uint256 amount) external onlyOperator {
-        _resetAndUpdate(key, sig, params, reserved, _manualFinalize);
+                                      uint256 amount) external {
+        // The contribution is taken from the operator, so the caller must be the operator as well
+        // as the admin: an admin that is not the operator must never move the operator's tokens.
+        if (msg.sender != admin || msg.sender != operator)
+            revert OnlyAdminOperatorIsAuthorised(msg.sender, admin, operator);
+        _resetUpdate(key, sig, params, reserved, _manualFinalize);
         if (amount > 0)
             _contributeFunds(operator, beneficiary, amount);
     }
 
-    /// @dev `resetUpdateAndContribute` without the contribution.  The constructor uses it, which keeps
-    /// the contribution code out of the creation code.
-    function _resetAndUpdate(BN256G1.G1Point memory key,
-                             IServiceNodeRewards.BLSSignatureParams memory sig,
-                             IServiceNodeRewards.ServiceNodeParams memory params,
-                             IServiceNodeRewards.ReservedContributor[] memory reserved,
-                             bool _manualFinalize) private {
+    function _resetUpdate(bytes32[3] memory key,
+                          bytes32[6] memory sig,
+                          IServiceNodeRewards.ServiceNodeParams memory params,
+                          IServiceNodeRewards.ReservedContributor[] memory reserved,
+                          bool _manualFinalize) private {
         _reset();
         _updatePubkeys(key, sig, params.serviceNodePubkey, params.serviceNodeSignature1, params.serviceNodeSignature2);
         _updateFee(params.fee);
@@ -469,7 +503,7 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         _updateManualFinalize(_manualFinalize);
     }
 
-    function rescueERC20(address tokenAddress) external onlyOperator {
+    function rescueERC20(address tokenAddress) external onlyAdmin {
         // NOTE: ERC20 tokens sent to the contract can only be rescued after the
         // contract is finalized or the contract has been reset
         // because:
@@ -488,7 +522,7 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
             uint256 balance = token.balanceOf(address(this));
             if (balance <= 0)
                 revert RescueBalanceIsEmpty(tokenAddress);
-            token.safeTransfer(operator, balance);
+            token.safeTransfer(admin, balance);
         } else {
             revert RescueNotPossible(status);
         }
@@ -575,7 +609,11 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
     //                                                          //
     //////////////////////////////////////////////////////////////
 
-    function blsSignature() external view returns (IServiceNodeRewards.BLSSignatureParams memory) {
+    function blsPubkey() external view returns (bytes32[3] memory) {
+        return _blsPubkey;
+    }
+
+    function blsSignature() external view returns (bytes32[6] memory) {
         return _blsSignature;
     }
 

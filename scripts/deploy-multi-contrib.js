@@ -79,7 +79,7 @@ async function main() {
 
   seshTokenContractFactory      = await ethers.getContractFactory("MockERC20");
   snRewardsContractFactory      = await ethers.getContractFactory("MockServiceNodeRewards");
-  snContributionContractFactory = await linkedFactory("ServiceNodeContributionFactory");
+  snContributionContractFactory = await linkedFactory("contracts/ServiceNodeContributionFactory.sol:ServiceNodeContributionFactory");
   seshToken             = await seshTokenContractFactory.deploy("SESH Token", "SESH", 240_000_000n * 1_000_000_000n);
   snRewards             = await snRewardsContractFactory.deploy(seshToken, STAKING_TEST_AMNT);
   snContributionFactory = await upgrades.deployProxy(snContributionContractFactory, [await snRewards.getAddress()],
@@ -93,7 +93,7 @@ async function main() {
   const reserved = [];
 
   // Deploy ServiceNodeContribution
-  const ServiceNodeContribution = await hre.ethers.getContractFactory("ServiceNodeContribution");
+  const ServiceNodeContribution = await hre.ethers.getContractFactory("contracts/ServiceNodeContribution.sol:ServiceNodeContribution");
   const node = BLS_NODES[0];
   const serviceNodeContribution = await ServiceNodeContribution.deploy(
     _stakingRewardsContract,

@@ -16,6 +16,7 @@
     "prepack": "pnpm build"
   },
   "devDependencies": {
+    "@noble/curves": "^2.5.0",
     "@nomicfoundation/hardhat-chai-matchers": "^2.0.2",
     "@nomicfoundation/hardhat-ethers": "^3.0.5",
     "@nomicfoundation/hardhat-network-helpers": "^1.0.10",
@@ -27,7 +28,7 @@
     "@types/mocha": "^10.0.6",
     "chai": "^4.3.10",
     "ethers": "^6.4.0",
-    "hardhat": "^2.22.13",
+    "hardhat": "^2.30.0",
     "hardhat-gas-reporter": "^1.0.9",
     "solidity-coverage": "^0.8.5",
     "ts-node": "^10.9.1",

@@ -9,5 +9,5 @@ function getContractEvent(events, name) {
 }
 
 module.exports = {
-    getContractEvent
+    getContractEvent,
 }

@@ -10,7 +10,7 @@ describe("BN256G2 Tests", function () {
     let contract;
 
     beforeEach(async function () {
-        const factory = await ethers.getContractFactory("BN256G2");
+        const factory = await ethers.getContractFactory("contracts/libraries/BN256G2.sol:BN256G2");
         contract      = await factory.deploy();
     });
 

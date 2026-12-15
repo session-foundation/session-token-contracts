@@ -36,8 +36,7 @@ describe("TestnetServiceNodeRewards Contract Tests", function () {
         // Get signers
         [owner, foundationPool] = await ethers.getSigners();
 
-        ServiceNodeRewardsMaster = await linkedFactory("TestnetServiceNodeRewards");
-        serviceNodeRewards = await upgrades.deployProxy(ServiceNodeRewardsMaster,
+        serviceNodeRewards = await upgrades.deployProxy(await linkedFactory("TestnetServiceNodeRewards"),
             [ await mockERC20.getAddress(),    // token address
             await foundationPool.getAddress(), // foundation pool address
             staking_req,                       // testnet staking requirement

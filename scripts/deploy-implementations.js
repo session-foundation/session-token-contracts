@@ -61,9 +61,9 @@ async function main() {
     if ((await ethers.provider.getCode(address)) === '0x')
       throw new Error(`${name} ${address} is not a contract on this network`);
 
-  const rewardsFactory = await linkedFactory(process.env.REWARDS_CONTRACT || 'ServiceNodeRewards');
+  const rewardsFactory = await linkedFactory(process.env.REWARDS_CONTRACT || 'contracts/ServiceNodeRewards.sol:ServiceNodeRewards');
   const poolFactory = await ethers.getContractFactory(process.env.POOL_CONTRACT || 'RewardRatePool');
-  const factoryFactory = await linkedFactory('ServiceNodeContributionFactory');
+  const factoryFactory = await linkedFactory('contracts/ServiceNodeContributionFactory.sol:ServiceNodeContributionFactory');
 
   const rewards = rewardsFactory.attach(rewardsProxy);
   const poolProxy = await rewards.foundationPool();

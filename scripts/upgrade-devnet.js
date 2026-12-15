@@ -19,7 +19,7 @@ async function main () {
       process.exit(1); // Exit with an error code
   }
 
-  const sn_rewards_factory = await linkedFactory('ServiceNodeRewards');
+  const sn_rewards_factory = await linkedFactory('contracts/ServiceNodeRewards.sol:ServiceNodeRewards');
   console.log('Upgrading SN rewards proxy...');
   // SESH only: no new token yet
   serviceNodeRewards = await upgrades.upgradeProxy('0x3433798131A72d99C5779E2B4998B17039941F7b', sn_rewards_factory, {

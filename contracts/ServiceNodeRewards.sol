@@ -11,7 +11,8 @@ import "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import "@openzeppelin/contracts/utils/math/Math.sol";
 import "@openzeppelin/contracts-upgradeable/access/Ownable2StepUpgradeable.sol";
 import "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
-import "./libraries/Pairing.sol";
+import "./libraries/BLS12381.sol";
+import "./libraries/SignatureVerifier.sol";
 
 import "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 
@@ -19,6 +20,19 @@ import "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 /// @notice This contract manages the rewards and public keys for service nodes.
 /// Stakes are in `designatedToken` (SESH) or, once it is set, `newToken`.  Rewards are paid in every
 /// token the pool pays out.
+///
+/// The contract starts out verifying BN254 signatures from the network.  To move the network to
+/// BLS12-381 signatures, the owner pauses the contract, loads the BLS12-381 public key of every
+/// node with `loadBLS381Pubkeys`, switches with `activateBLS381` and unpauses.  The switch is
+/// permanent.  From then on the BN254 entry points revert with `BLS381ModeActive`, and the
+/// BLS12-381 entry points, which revert with `BLS381ModeNotActive` before the switch, take their
+/// place.  BLS12-381 messages identify a node by its Ed25519 public key.
+///
+/// The network only records a node's BLS12-381 key, and only treats the contract as switched,
+/// once it has confirmed the corresponding event.  So that an event that the network missed can
+/// be emitted again, the owner can still call `loadBLS381Pubkeys` and `activateBLS381` while the
+/// contract is paused after the switch: they then emit their events again and change nothing, and
+/// no key can change once the contract has switched.
 contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableUpgradeable, IServiceNodeRewards {
 
     uint256 public constant VERSION = 2;
@@ -42,6 +56,15 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     // Claims call the pool's `payoutReleased` at most this often
     uint256 public constant POOL_RELEASE_INTERVAL = 12 hours;
     string  private constant REWARDS_TAG = "BLS_SIG_TRYANDINCREMENT_REWARDS";
+
+    // The domain separation tags of the BLS12-381 signatures that the contract verifies.  Each kind
+    // of signed message has its own tag, so that a signature of one kind can never be used as
+    // another.  The messages start with the chain id and this contract's address, so the tags do
+    // not need to include them.
+    bytes internal constant BLS381_REGISTRATION_TAG = "SessionSN-Registration-V01-BLS12381G2_XMD:SHA-256_SSWU_RO_";
+    bytes internal constant BLS381_REWARDS_TAG = "SessionSN-Rewards-V01-BLS12381G2_XMD:SHA-256_SSWU_RO_";
+    bytes internal constant BLS381_EXIT_TAG = "SessionSN-Exit-V01-BLS12381G2_XMD:SHA-256_SSWU_RO_";
+    bytes internal constant BLS381_LIQUIDATE_TAG = "SessionSN-Liquidate-V01-BLS12381G2_XMD:SHA-256_SSWU_RO_";
 
     uint64 public nextServiceNodeID;
     uint256 public totalNodes;
@@ -160,21 +183,51 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     uint256         public numPubkeyAggregationsForHeight;
 
     // MODIFIERS
+    // The modifiers call these functions, rather than containing the checks, so that the checks are
+    // not copied into every function that uses the modifiers: the contract is close to the maximum
+    // code size.
     modifier whenStarted() {
-        if (!isStarted) {
-            revert ContractNotStarted();
-        }
+        _requireStarted();
+        _;
+    }
+
+    modifier whenBN254() {
+        _requireBN254();
+        _;
+    }
+
+    modifier whenBLS381() {
+        _requireBLS381();
         _;
     }
 
     modifier hasEnoughSigners(uint256 numberOfNonSigningServiceNodes) {
-        if (numberOfNonSigningServiceNodes > blsNonSignerThreshold) {
-            revert InsufficientBLSSignatures(
-                totalNodes - numberOfNonSigningServiceNodes,
-                totalNodes - blsNonSignerThreshold
-            );
-        }
+        _requireEnoughSigners(numberOfNonSigningServiceNodes);
         _;
+    }
+
+    function _requireStarted() private view {
+        if (!isStarted) {
+            revert ContractNotStarted();
+        }
+    }
+
+    function _requireBN254() private view {
+        if (bls381Active) revert BLS381ModeActive();
+    }
+
+    function _requireBLS381() private view {
+        if (!bls381Active) revert BLS381ModeNotActive();
+    }
+
+    function _requireEnoughSigners(uint256 numberOfNonSigningServiceNodes) private view {
+        if (numberOfNonSigningServiceNodes > blsNonSignerThreshold) {
+            // A caller can list more non-signers than there are nodes.
+            uint256 signers = numberOfNonSigningServiceNodes > totalNodes
+                ? 0
+                : totalNodes - numberOfNonSigningServiceNodes;
+            revert InsufficientBLSSignatures(signers, totalNodes - blsNonSignerThreshold);
+        }
     }
 
     // The SESH claim limit and claims before v2, which keeps them per token in `claimLimits`
@@ -194,6 +247,9 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
 
     // Tracks the node ID that is associated with the Ed25519 public key
     mapping(uint256 ed25519Pubkey => uint64 serviceNodeID) public ed25519ToServiceNodeID;
+
+    // The variables below were added after the contract was deployed, and so must stay after all of
+    // the variables above.
 
     // The token new nodes stake, and its staking requirement.  Nodes registered before it was set
     // stay staked in SESH.
@@ -238,6 +294,22 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     // Turns a legacy SESH node's liquidation penalty into `newToken`
     ITokenSwap public seshSwap;
 
+    /// @notice Whether the contract has switched from BN254 to BLS12-381 signatures; see
+    /// `activateBLS381`.
+    bool public bls381Active;
+
+    /// @notice The number of nodes in the list that have a BLS12-381 public key.  Once
+    /// `bls381Active` is set, this always equals `totalNodes`.
+    uint256 public bls381KeyCount;
+
+    // The sum of the BLS12-381 public keys of the nodes in the list.
+    bytes32[3] private _bls381AggregatePubkey;
+
+    // A node's BLS12-381 public key, or all zeros if it does not have one.  Every key stored here
+    // is a valid key in the sense of `BLS12381.isValidPubkey`, which is what allows the aggregate
+    // to be maintained with the G1 addition precompile, which does not check the subgroup.
+    mapping(uint64 serviceNodeID => bytes32[3] pubkey) private _bls381Pubkeys;
+
     // EVENTS
     event NewSeededServiceNode(uint64 indexed serviceNodeID, BN256G1.G1Point blsPubkey, uint256 ed25519Pubkey);
     event NewServiceNodeV2(
@@ -247,7 +319,7 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         ServiceNodeParams serviceNode,
         Contributor[] contributors
     );
-    // A node staked in `newToken`
+    // A node staked in `newToken` with a BN254 key
     event NewServiceNodeV3(
         uint64 indexed serviceNodeID,
         address initiator,
@@ -274,6 +346,77 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     event SignatureExpiryUpdated(uint256 newExpiry);
     event GrandfatherWindowUpdated(uint256 newWindow);
     event SeshSwapUpdated(ITokenSwap swap);
+
+    /// @notice A node was registered with a BLS12-381 public key.  This replaces
+    /// `NewServiceNodeV2` once `bls381Active` is set.
+    /// @param serviceNodeID The ID allocated to the node.
+    /// @param initiator The address that registered the node: the operator of a solo node, or the
+    /// contribution contract of a multi-contributor node.
+    /// @param token The token the node is staked in: `designatedToken` or `newToken`.
+    /// @param pubkey The node's 96-byte BLS12-381 public key, X || Y.
+    /// @param serviceNode The node's Ed25519 public key, fee and Ed25519 signature.  The signature
+    /// is the "v2" signature, of the Ed25519 public key followed by `pubkey`.
+    /// @param contributors The node's contributors, the first of which is the operator.
+    event NewServiceNodeV3(
+        uint64 indexed serviceNodeID,
+        address initiator,
+        address token,
+        bytes32[3] pubkey,
+        ServiceNodeParams serviceNode,
+        Contributor[] contributors
+    );
+
+    /// @notice A contributor requested that a node leave the network.  This replaces
+    /// `ServiceNodeExitRequest` once `bls381Active` is set.
+    /// @param bls381Pubkey The node's 96-byte BLS12-381 public key, X || Y.  The event that this
+    /// replaces carries the node's signing key, and an observer that tracks the signing keys from
+    /// events needs the key here without keeping its own table from Ed25519 to BLS12-381 keys.
+    event ServiceNodeExitRequestV2(
+        uint64 indexed serviceNodeID,
+        address initiator,
+        uint256 ed25519Pubkey,
+        bytes32[3] bls381Pubkey
+    );
+
+    /// @notice A node was removed from the contract by an exit or a liquidation.  This replaces
+    /// `ServiceNodeExit` once `bls381Active` is set.
+    /// @param returnedAmount The amount of the node's stake that the network returns to its
+    /// contributors.
+    /// @param bls381Pubkey The 96-byte BLS12-381 public key, X || Y, that the node had until it
+    /// was removed.  The event that this replaces carries the node's signing key, and an observer
+    /// that tracks the aggregate signing key from events needs the key at removal without keeping
+    /// its own table from Ed25519 to BLS12-381 keys.
+    event ServiceNodeExitV2(
+        uint64 indexed serviceNodeID,
+        address initiator,
+        uint256 returnedAmount,
+        uint256 ed25519Pubkey,
+        bytes32[3] bls381Pubkey
+    );
+
+    /// @notice A node was liquidated.  This replaces `ServiceNodeLiquidated` once `bls381Active`
+    /// is set.  It is emitted immediately before the node's `ServiceNodeExitV2`.
+    /// @param bls381Pubkey The 96-byte BLS12-381 public key, X || Y, that the node had until it
+    /// was removed; see `ServiceNodeExitV2`.
+    event ServiceNodeLiquidatedV2(
+        uint64 indexed serviceNodeID,
+        address initiator,
+        uint256 ed25519Pubkey,
+        bytes32[3] bls381Pubkey
+    );
+
+    /// @notice The owner loaded BLS12-381 public keys with `loadBLS381Pubkeys`.  The arguments are
+    /// the call's arguments: `bls381Pubkeys[i]` was loaded for the node with Ed25519 public key
+    /// `ed25519Pubkeys[i]`, in order, so the last of several entries for the same node is the one
+    /// that took effect.  After the switch to BLS12-381 the call can only repeat keys that the
+    /// nodes already have, so the event then reports keys that did not change.
+    event BLS381PubkeysLoaded(uint256[] ed25519Pubkeys, bytes32[3][] bls381Pubkeys);
+
+    /// @notice The contract switched permanently to BLS12-381 signatures.  `activateBLS381` emits
+    /// this again each time it is called after the switch.
+    /// @param totalNodes The number of nodes in the contract when the event was emitted, all of
+    /// which have a BLS12-381 public key.
+    event BLS381Activated(uint256 totalNodes);
 
     // ERRORS
     error BLSPubkeyAlreadyExists(uint64 serviceNodeID);
@@ -324,6 +467,37 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     error InvalidRewardsList();
     error InsufficientRewardFunds();
 
+    /// @notice A BN254 function was called after the switch to BLS12-381 signatures.
+    error BLS381ModeActive();
+
+    /// @notice A BLS12-381 function was called before the switch to BLS12-381 signatures.
+    error BLS381ModeNotActive();
+
+    /// @notice `loadBLS381Pubkeys` was given different numbers of Ed25519 and BLS12-381 keys.
+    error BLS381PubkeysLengthMismatch(uint256 ed25519Count, uint256 bls381Count);
+
+    /// @notice A BLS12-381 public key given to `loadBLS381Pubkeys` is not a point in G1's
+    /// prime-order subgroup other than the point at infinity.
+    /// @param ed25519Pubkey The Ed25519 public key of the node it was given for.
+    error InvalidBLS381Pubkey(uint256 ed25519Pubkey);
+
+    /// @notice `activateBLS381` was called while some nodes do not have a BLS12-381 public key.
+    error BLS381PubkeysMissing(uint256 nodesWithKeys, uint256 totalNodes);
+
+    /// @notice After the switch to BLS12-381, `loadBLS381Pubkeys` was given a key that differs
+    /// from the key that the node has: keys cannot change after the switch.
+    /// @param ed25519Pubkey The Ed25519 public key of the node the key was given for.
+    error BLS381PubkeyMismatch(uint256 ed25519Pubkey);
+
+    /// @notice No node in the contract has the given Ed25519 public key.
+    error Ed25519PubkeyNotFound(uint256 ed25519Pubkey);
+
+    /// @notice A BLS12-381 aggregate signature from the network is not valid.
+    error InvalidBLS381Signature();
+
+    /// @notice A BLS12-381 proof of possession of a public key is not valid.
+    error InvalidBLS381ProofOfPossession();
+
     //////////////////////////////////////////////////////////////
     //                                                          //
     //                  State-changing functions                //
@@ -337,9 +511,10 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     /// 1) Go to service node network and request they sign an amount that they
     ///    are allowed to claim. Each node will individually sign the user's
     ///    details into an aggregate signature.
-    /// 2) Call `updateRewardsBalances` (or `updateRewardsBalance` for SESH alone)
-    ///    with their details and the produced signature. This signature is
-    ///    verified and the user's rewards balances are updated.
+    /// 2) Call `updateRewardsBalances` (or, before the switch to BLS12-381,
+    ///    `updateRewardsBalance` for SESH alone) with their details and the
+    ///    produced signature. This signature is verified and the user's
+    ///    rewards balances are updated.
     /// 3) Call `claimRewards` which will pay out the unclaimed rewards to the
     ///    user.
 
@@ -358,7 +533,7 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         uint256 recipientRewards,
         BLSSignatureParams calldata blsSignature,
         uint64[] memory ids
-    ) external whenNotPaused whenStarted hasEnoughSigners(ids.length) {
+    ) external whenBN254 whenNotPaused whenStarted hasEnoughSigners(ids.length) {
         if (recipientAddress == address(0)) {
             revert NullAddress();
         }
@@ -367,7 +542,7 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
             revert RecipientRewardsTooLow();
         }
 
-        _validateSignedMessage(abi.encodePacked(rewardTag, recipientAddress, recipientRewards), blsSignature, ids);
+        validateSignatureOrRevert(ids, blsSignature, abi.encodePacked(rewardTag, recipientAddress, recipientRewards));
         _updateRewards(recipientAddress, designatedToken, recipientRewards);
     }
 
@@ -388,7 +563,37 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         bytes calldata balances,
         BLSSignatureParams calldata blsSignature,
         uint64[] memory ids
-    ) external whenNotPaused whenStarted hasEnoughSigners(ids.length) {
+    ) external whenBN254 whenNotPaused whenStarted hasEnoughSigners(ids.length) {
+        _updateRewardsList(recipientAddress, balances);
+        validateSignatureOrRevert(ids, blsSignature, abi.encodePacked(rewardsTag, recipientAddress, balances));
+    }
+
+    /// @notice Updates the rewards balances of a recipient in several tokens,
+    /// after the switch to BLS12-381 signatures.  Calling this requires a
+    /// BLS12-381 signature from the network.
+    ///
+    /// @param recipientAddress Address of the recipient to update.
+    /// @param balances The lifetime rewards balances, as signed: per token, its
+    /// address (20 bytes) and the balance (32 bytes, big-endian), in ascending
+    /// token order.  None may be lower than the stored balance, and at least
+    /// one must be higher.
+    /// @param blsSignature 192 byte BLS12-381 aggregate signature, under the
+    /// rewards tag, of the chain ID, this contract's address,
+    /// `recipientAddress` and `balances`.
+    /// @param ids Array of service node IDs that didn't sign the signature
+    /// and are to be excluded from verification.
+    function updateRewardsBalances(
+        address recipientAddress,
+        bytes calldata balances,
+        bytes32[6] calldata blsSignature,
+        uint64[] memory ids
+    ) external whenBLS381 whenNotPaused whenStarted hasEnoughSigners(ids.length) {
+        _updateRewardsList(recipientAddress, balances);
+        bytes memory message = abi.encodePacked(block.chainid, address(this), recipientAddress, balances);
+        _verifyBLS381OrRevert(ids, blsSignature, BLS381_REWARDS_TAG, message);
+    }
+
+    function _updateRewardsList(address recipientAddress, bytes calldata balances) private {
         if (recipientAddress == address(0))
             revert NullAddress();
         if (balances.length == 0 || balances.length % 52 != 0)
@@ -406,16 +611,6 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         }
         if (!increased)
             revert RecipientRewardsTooLow();
-
-        _validateSignedMessage(abi.encodePacked(rewardsTag, recipientAddress, balances), blsSignature, ids);
-    }
-
-    function _validateSignedMessage(bytes memory message, BLSSignatureParams calldata blsSignature, uint64[] memory ids) private {
-        validateSignatureOrRevert(ids, blsSignature, _hashToG2(message));
-    }
-
-    function _hashToG2(bytes memory message) private view returns (BN256G2.G2Point memory) {
-        return BN256G2.hashToG2(message, hashToG2Tag);
     }
 
     /// @dev Raises a recipient's lifetime `token` rewards to `balance`, which can't be lower than
@@ -545,7 +740,7 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         BLSSignatureParams memory blsSignature,
         ServiceNodeParams memory serviceNodeParams,
         Contributor[] memory contributors
-    ) external whenNotPaused whenStarted {
+    ) external whenBN254 whenNotPaused whenStarted {
         _addBLSPublicKey(blsPubkey, blsSignature, serviceNodeParams, contributors, false);
     }
 
@@ -555,7 +750,7 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         BLSSignatureParams memory blsSignature,
         ServiceNodeParams memory serviceNodeParams,
         Contributor[] memory contributors
-    ) external whenNotPaused whenStarted {
+    ) external whenBN254 whenNotPaused whenStarted {
         _addBLSPublicKey(blsPubkey, blsSignature, serviceNodeParams, contributors, true);
     }
 
@@ -566,36 +761,8 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         Contributor[] memory contributors,
         bool inNewToken
     ) private {
-        (IERC20 token, uint256 requirement) = _lane(inNewToken);
-        uint256 contributorsLength = contributors.length;
-        if (requirement == 0)
-            revert PositiveNumberRequirement();
-        if (contributorsLength > maxContributors)
-            revert MaxContributorsExceeded();
-        if (serviceNodeParams.fee > MAX_FEE)
-            revert FeeTooHigh(serviceNodeParams.fee);
-        if (contributorsLength > 0) {
-            uint256 totalAmount = 0;
-            for (uint256 i = 0; i < contributorsLength; ) {
-                if (contributors[i].stakedAmount == 0)
-                    revert ZeroContribution(i);
-                totalAmount += contributors[i].stakedAmount;
-                unchecked { i += 1; }
-            }
-            if (totalAmount != requirement)
-                revert ContributionTotalMismatch(requirement, totalAmount);
-
-            // The operator must contribute >= 25% of the total staking requirement:
-            if (contributors[0].stakedAmount * 4 < requirement)
-                revert InsufficientOperatorContribution(contributors[0].stakedAmount);
-        } else {
-            contributors       = new Contributor[](1);
-            contributors[0]    = Contributor(Staker(/*addr*/ msg.sender, /*beneficiary*/ msg.sender), requirement);
-            contributorsLength = contributors.length;
-        }
-
-        if (_isLegacy(inNewToken))
-            _useGrandfathered(serviceNodeParams.serviceNodePubkey, contributors[0].staker.beneficiary);
+        (IERC20 token, uint256 requirement, Contributor[] memory stakers) =
+            _registration(serviceNodeParams, contributors, inNewToken);
 
         uint64 serviceNodeID = serviceNodeIDs[BN256G1.getKeyForG1Point(blsPubkey)];
         if (serviceNodeID != 0)
@@ -624,26 +791,137 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         // operator _or_ msg.sender in the following code. We transfer tokens
         // from `msg.sender` but we validate the proof-of-possession with the
         // operator.
-        address operator = contributors[0].staker.addr;
+        address operator = stakers[0].staker.addr;
         _validateProofOfPossession(blsPubkey, blsSignature, operator, serviceNodeParams.serviceNodePubkey);
 
         (uint64 allocID, ServiceNode storage sn) = serviceNodeAdd(blsPubkey, serviceNodeParams.serviceNodePubkey);
-        sn.deposit                               = requirement;
-        sn.operator                              = operator;
+        _initRegisteredServiceNode(allocID, sn, stakers, token, requirement, inNewToken);
+        if (inNewToken)
+            emit NewServiceNodeV3(allocID, msg.sender, blsPubkey, serviceNodeParams, stakers);
+        else
+            emit NewServiceNodeV2(allocID, msg.sender, blsPubkey, serviceNodeParams, stakers);
+        SafeERC20.safeTransferFrom(token, msg.sender, address(this), requirement);
+    }
+
+    /// @notice Adds a node with a BLS12-381 public key to the list of service
+    /// nodes, after the switch to BLS12-381 signatures.  Requires a proof of
+    /// possession signature to prove that the registrant controls the key.
+    ///
+    /// @param blsPubkey 96 byte BLS12-381 public key for the service node.
+    /// @param blsSignature 192 byte BLS12-381 proof of possession signature,
+    /// under the registration tag, of the chain ID, this contract's address,
+    /// `blsPubkey`, the operator's address and the Ed25519 public key.  The
+    /// operator is the first contributor, or the caller if `contributors` is
+    /// empty.
+    /// @param serviceNodeParams The service node to add including the ed25519
+    /// public key, the "v2" Ed25519 signature (of the Ed25519 public key
+    /// followed by `blsPubkey`) that proves ownership of the private component
+    /// of the public key and the desired fee the operator is charging.
+    /// @param contributors Optional array of contributors for
+    /// multi-contribution nodes, as for the BN254 `addBLSPublicKey`.
+    ///
+    /// Once `newToken` is set, only grandfathered nodes can stake SESH.
+    function addBLSPublicKey(
+        bytes32[3] calldata blsPubkey,
+        bytes32[6] calldata blsSignature,
+        ServiceNodeParams memory serviceNodeParams,
+        Contributor[] memory contributors
+    ) external whenBLS381 whenNotPaused whenStarted {
+        _addBLS381PublicKey(blsPubkey, blsSignature, serviceNodeParams, contributors, false);
+    }
+
+    /// @notice As the BLS12-381 `addBLSPublicKey`, staking `newTokenStakingRequirement` of
+    /// `newToken`.
+    function addBLSPublicKeyNewToken(
+        bytes32[3] calldata blsPubkey,
+        bytes32[6] calldata blsSignature,
+        ServiceNodeParams memory serviceNodeParams,
+        Contributor[] memory contributors
+    ) external whenBLS381 whenNotPaused whenStarted {
+        _addBLS381PublicKey(blsPubkey, blsSignature, serviceNodeParams, contributors, true);
+    }
+
+    function _addBLS381PublicKey(
+        bytes32[3] calldata blsPubkey,
+        bytes32[6] calldata blsSignature,
+        ServiceNodeParams memory serviceNodeParams,
+        Contributor[] memory contributors,
+        bool inNewToken
+    ) private {
+        (IERC20 token, uint256 requirement, Contributor[] memory stakers) =
+            _registration(serviceNodeParams, contributors, inNewToken);
+        uint256 ed25519Pubkey = serviceNodeParams.serviceNodePubkey;
+        _validateBLS381ProofOfPossession(blsPubkey, blsSignature, stakers[0].staker.addr, ed25519Pubkey);
+
+        (uint64 allocID, ServiceNode storage sn) = bls381ServiceNodeAdd(blsPubkey, ed25519Pubkey);
+        _initRegisteredServiceNode(allocID, sn, stakers, token, requirement, inNewToken);
+        emit NewServiceNodeV3(allocID, msg.sender, address(token), blsPubkey, serviceNodeParams, stakers);
+        SafeERC20.safeTransferFrom(token, msg.sender, address(this), requirement);
+    }
+
+    /// @dev Checks a registration in the SESH lane or the `newToken` lane and returns that lane's
+    /// token and staking requirement and the registration's contributors, which are the caller
+    /// alone if `contributors` is empty.  Once `newToken` is set, a SESH registration uses up the
+    /// node's grandfathering.
+    function _registration(
+        ServiceNodeParams memory serviceNodeParams,
+        Contributor[] memory contributors,
+        bool inNewToken
+    ) private returns (IERC20 token, uint256 requirement, Contributor[] memory) {
+        (token, requirement) = _lane(inNewToken);
+        uint256 contributorsLength = contributors.length;
+        if (requirement == 0)
+            revert PositiveNumberRequirement();
+        if (contributorsLength > maxContributors)
+            revert MaxContributorsExceeded();
+        if (serviceNodeParams.fee > MAX_FEE)
+            revert FeeTooHigh(serviceNodeParams.fee);
+        if (contributorsLength > 0) {
+            uint256 totalAmount = 0;
+            for (uint256 i = 0; i < contributorsLength; ) {
+                if (contributors[i].stakedAmount == 0)
+                    revert ZeroContribution(i);
+                totalAmount += contributors[i].stakedAmount;
+                unchecked { i += 1; }
+            }
+            if (totalAmount != requirement)
+                revert ContributionTotalMismatch(requirement, totalAmount);
+
+            // The operator must contribute >= 25% of the total staking requirement:
+            if (contributors[0].stakedAmount * 4 < requirement)
+                revert InsufficientOperatorContribution(contributors[0].stakedAmount);
+        } else {
+            contributors    = new Contributor[](1);
+            contributors[0] = Contributor(Staker(/*addr*/ msg.sender, /*beneficiary*/ msg.sender), requirement);
+        }
+
+        if (_isLegacy(inNewToken))
+            _useGrandfathered(serviceNodeParams.serviceNodePubkey, contributors[0].staker.beneficiary);
+        return (token, requirement, contributors);
+    }
+
+    /// @dev Records the stake of a newly registered node, whose operator is
+    /// its first contributor.
+    function _initRegisteredServiceNode(
+        uint64 serviceNodeID,
+        ServiceNode storage sn,
+        Contributor[] memory contributors,
+        IERC20 token,
+        uint256 requirement,
+        bool inNewToken
+    ) private {
+        sn.deposit                 = requirement;
+        sn.operator                = contributors[0].staker.addr;
+        uint256 contributorsLength = contributors.length;
         for (uint256 i = 0; i < contributorsLength; ) {
             sn.contributors.push(contributors[i]);
             unchecked { i += 1; }
         }
         if (inNewToken)
-            stakedInNewToken[allocID] = true;
+            stakedInNewToken[serviceNodeID] = true;
         totalStaked[token] += requirement;
 
         updateBLSNonSignerThreshold();
-        if (inNewToken)
-            emit NewServiceNodeV3(allocID, msg.sender, blsPubkey, serviceNodeParams, contributors);
-        else
-            emit NewServiceNodeV2(allocID, msg.sender, blsPubkey, serviceNodeParams, contributors);
-        SafeERC20.safeTransferFrom(token, msg.sender, address(this), requirement);
     }
 
     function _useGrandfathered(uint256 ed25519Pubkey, address beneficiary) private {
@@ -678,13 +956,7 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
             caller,
             serviceNodePubkey
         );
-        BN256G2.G2Point memory Hm = _hashToG2(encodedMessage);
-
-        BN256G2.G2Point memory signature = BN256G2.G2Point(
-            [blsSignature.sigs1, blsSignature.sigs0],
-            [blsSignature.sigs3, blsSignature.sigs2]
-        );
-        if (!Pairing.pairing2(BN256G1.P1(), signature, BN256G1.negate(blsPubkey), Hm)) {
+        if (!SignatureVerifier.verifyBN254(blsPubkey, blsSignature, encodedMessage, hashToG2Tag)) {
             revert InvalidBLSProofOfPossession();
         }
     }
@@ -694,8 +966,32 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         BLSSignatureParams memory blsSignature,
         address caller,
         uint256 serviceNodePubkey
-    ) external {
+    ) external whenBN254 {
         _validateProofOfPossession(blsPubkey, blsSignature, caller, serviceNodePubkey);
+    }
+
+    /// @notice Reverts unless `blsSignature` is a valid BLS12-381 proof of
+    /// possession of `blsPubkey` for a registration with operator `caller` and
+    /// Ed25519 public key `serviceNodePubkey`, as `addBLSPublicKey` requires.
+    /// Only available after the switch to BLS12-381 signatures.
+    function validateProofOfPossession(
+        bytes32[3] calldata blsPubkey,
+        bytes32[6] calldata blsSignature,
+        address caller,
+        uint256 serviceNodePubkey
+    ) external view whenBLS381 {
+        _validateBLS381ProofOfPossession(blsPubkey, blsSignature, caller, serviceNodePubkey);
+    }
+
+    function _validateBLS381ProofOfPossession(
+        bytes32[3] calldata blsPubkey,
+        bytes32[6] calldata blsSignature,
+        address operator,
+        uint256 serviceNodePubkey
+    ) private view {
+        bytes memory message = abi.encodePacked(block.chainid, address(this), blsPubkey, operator, serviceNodePubkey);
+        if (!SignatureVerifier.verifyBLS381(blsPubkey, blsSignature, BLS381_REGISTRATION_TAG, message))
+            revert InvalidBLS381ProofOfPossession();
     }
 
     /// @notice Initiates a request for the service node to leave the network by
@@ -749,7 +1045,10 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         }
 
         sn.latestLeaveRequestTimestamp = block.timestamp;
-        emit ServiceNodeExitRequest(serviceNodeID, caller, sn.blsPubkey);
+        if (bls381Active)
+            emit ServiceNodeExitRequestV2(serviceNodeID, caller, sn.ed25519Pubkey, _bls381Pubkeys[serviceNodeID]);
+        else
+            emit ServiceNodeExitRequest(serviceNodeID, caller, sn.blsPubkey);
     }
 
     /// @notice Exits a BLS public key using an aggregated BLS signature from
@@ -772,12 +1071,35 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         uint256 timestamp,
         BLSSignatureParams calldata blsSignature,
         uint64[] memory ids
-    ) external whenNotPaused whenStarted hasEnoughSigners(ids.length) {
+    ) external whenBN254 whenNotPaused whenStarted hasEnoughSigners(ids.length) {
 
         (uint64 serviceNodeID,) = _validateBLSExitWithSignature(
             blsPubkey, timestamp, blsSignature, exitTag, ids);
 
-        _exitBLSPublicKey(serviceNodeID, _serviceNodes[serviceNodeID].deposit);
+        _exitBLSPublicKey(serviceNodeID, _serviceNodes[serviceNodeID].deposit, false);
+    }
+
+    /// @notice Exits a node using an aggregated BLS12-381 signature from the
+    /// network, after the switch to BLS12-381 signatures.  This is the
+    /// BLS12-381 counterpart of the BN254 `exitBLSPublicKeyWithSignature`.
+    ///
+    /// @param ed25519Pubkey The Ed25519 public key of the node to be exited.
+    /// @param timestamp The signature creation time.
+    /// @param blsSignature 192 byte BLS12-381 signature, under the exit tag,
+    /// of the chain ID, this contract's address, `ed25519Pubkey` and
+    /// `timestamp`.
+    /// @param ids Array of service node IDs that didn't sign the signature
+    /// and are to be excluded from verification.
+    function exitBLSPublicKeyWithSignature(
+        uint256 ed25519Pubkey,
+        uint256 timestamp,
+        bytes32[6] calldata blsSignature,
+        uint64[] memory ids
+    ) external whenBLS381 whenNotPaused whenStarted hasEnoughSigners(ids.length) {
+        uint64 serviceNodeID = _validateBLS381ExitWithSignature(
+            ed25519Pubkey, timestamp, blsSignature, BLS381_EXIT_TAG, ids);
+
+        _exitBLSPublicKey(serviceNodeID, _serviceNodes[serviceNodeID].deposit, false);
     }
 
     /// @notice Exit a BLS public key after the required wait time on leave
@@ -796,7 +1118,7 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         if (block.timestamp < endTimestamp)
             revert LeaveRequestTooEarly(serviceNodeID, endTimestamp, block.timestamp);
 
-        _exitBLSPublicKey(serviceNodeID, _serviceNodes[serviceNodeID].deposit);
+        _exitBLSPublicKey(serviceNodeID, _serviceNodes[serviceNodeID].deposit, false);
     }
 
     /// @dev Internal function to exit a service node from the contract. This
@@ -804,22 +1126,35 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     /// `serviceNodeID`.
     ///
     /// @param serviceNodeID The ID of the service node to be exited.
-    function _exitBLSPublicKey(uint64 serviceNodeID, uint256 returnedAmount) internal {
-        ServiceNode storage sn        = _serviceNodes[serviceNodeID];
-        BN256G1.G1Point memory pubkey = sn.blsPubkey;
-        bool inNewToken               = stakedInNewToken[serviceNodeID];
-        (IERC20 token, )              = _lane(inNewToken);
-        totalStaked[token]           -= sn.deposit;
+    /// @param liquidated Whether the node is being liquidated, in which case
+    /// the liquidation event is emitted before the exit event.  Both events
+    /// are emitted here, after the removal, because the BLS12-381 versions
+    /// carry the key that the removal reads from storage.
+    function _exitBLSPublicKey(uint64 serviceNodeID, uint256 returnedAmount, bool liquidated) internal {
+        ServiceNode storage sn          = _serviceNodes[serviceNodeID];
+        BN256G1.G1Point memory pubkey   = sn.blsPubkey;
+        uint256 ed25519Pubkey           = sn.ed25519Pubkey;
+        bool inNewToken                 = stakedInNewToken[serviceNodeID];
+        (IERC20 token, )                = _lane(inNewToken);
+        totalStaked[token]             -= sn.deposit;
 
-        if (!inNewToken && (sn.addedTimestamp < grandfatherCutoff || grandfathered[sn.ed25519Pubkey].expiry == STAKED))
-            grandfathered[sn.ed25519Pubkey] = Grandfathered(sn.contributors[0].staker.beneficiary,
-                                                            uint64(block.timestamp + grandfatherWindow));
+        if (!inNewToken && (sn.addedTimestamp < grandfatherCutoff || grandfathered[ed25519Pubkey].expiry == STAKED))
+            grandfathered[ed25519Pubkey] = Grandfathered(sn.contributors[0].staker.beneficiary,
+                                                         uint64(block.timestamp + grandfatherWindow));
         delete stakedInNewToken[serviceNodeID];
 
-        serviceNodeDelete(serviceNodeID);
+        bytes32[3] memory bls381Pubkey  = serviceNodeDelete(serviceNodeID);
 
         updateBLSNonSignerThreshold();
-        emit ServiceNodeExit(serviceNodeID, msg.sender, returnedAmount, pubkey);
+        if (bls381Active) {
+            if (liquidated)
+                emit ServiceNodeLiquidatedV2(serviceNodeID, msg.sender, ed25519Pubkey, bls381Pubkey);
+            emit ServiceNodeExitV2(serviceNodeID, msg.sender, returnedAmount, ed25519Pubkey, bls381Pubkey);
+        } else {
+            if (liquidated)
+                emit ServiceNodeLiquidated(serviceNodeID, msg.sender, pubkey);
+            emit ServiceNodeExit(serviceNodeID, msg.sender, returnedAmount, pubkey);
+        }
     }
 
     /// @notice Minimum time before a node may exit (normally or via liquidation). This prevents
@@ -861,7 +1196,31 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         if (block.timestamp < node.addedTimestamp + minimumExitAge())
             revert ExitTooEarly(serviceNodeID, node.addedTimestamp, block.timestamp);
 
-        _validateSignedMessage(abi.encodePacked(signatureTag, blsPubkey.X, blsPubkey.Y, timestamp), blsSignature, ids);
+        validateSignatureOrRevert(ids, blsSignature, abi.encodePacked(signatureTag, blsPubkey.X, blsPubkey.Y, timestamp));
+    }
+
+    /// @dev The BLS12-381 counterpart of `_validateBLSExitWithSignature`.
+    ///
+    /// @return serviceNodeID the ID of the service node with `ed25519Pubkey`
+    function _validateBLS381ExitWithSignature(
+        uint256 ed25519Pubkey,
+        uint256 timestamp,
+        bytes32[6] calldata blsSignature,
+        bytes memory signatureTag,
+        uint64[] memory ids
+    ) private returns (uint64 serviceNodeID) {
+        serviceNodeID = ed25519ToServiceNodeID[ed25519Pubkey];
+        if (serviceNodeID == LIST_SENTINEL)
+            revert Ed25519PubkeyNotFound(ed25519Pubkey);
+        if (signatureTimestampHasExpired(timestamp))
+            revert SignatureExpired(serviceNodeID, timestamp, block.timestamp);
+
+        uint256 addedTimestamp = _serviceNodes[serviceNodeID].addedTimestamp;
+        if (block.timestamp < addedTimestamp + minimumExitAge())
+            revert ExitTooEarly(serviceNodeID, addedTimestamp, block.timestamp);
+
+        bytes memory message = abi.encodePacked(block.chainid, address(this), ed25519Pubkey, timestamp);
+        _verifyBLS381OrRevert(ids, blsSignature, signatureTag, message);
     }
 
     /// @notice Exits a service node by liquidating their node from the
@@ -885,14 +1244,46 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         uint256 timestamp,
         BLSSignatureParams calldata blsSignature,
         uint64[] memory ids
-    ) external whenNotPaused whenStarted hasEnoughSigners(ids.length) {
+    ) external whenBN254 whenNotPaused whenStarted hasEnoughSigners(ids.length) {
 
-        (uint64 serviceNodeID, ServiceNode memory node) = _validateBLSExitWithSignature(
+        (uint64 serviceNodeID,) = _validateBLSExitWithSignature(
             blsPubkey, timestamp, blsSignature, liquidateTag, ids);
 
-        emit ServiceNodeLiquidated(serviceNodeID, msg.sender, node.blsPubkey);
-        bool inNewToken = stakedInNewToken[serviceNodeID];
-        bool legacy     = _isLegacy(inNewToken);
+        _liquidate(serviceNodeID);
+    }
+
+    /// @notice Exits a node by liquidating it, rewarding the caller, after the
+    /// switch to BLS12-381 signatures.  This is the BLS12-381 counterpart of
+    /// the BN254 `liquidateBLSPublicKeyWithSignature`.
+    ///
+    /// @param ed25519Pubkey The Ed25519 public key of the node to be
+    /// liquidated.
+    /// @param timestamp The signature creation time.
+    /// @param blsSignature 192 byte BLS12-381 signature, under the liquidation
+    /// tag, of the chain ID, this contract's address, `ed25519Pubkey` and
+    /// `timestamp`.
+    /// @param ids Array of service node IDs that didn't sign the signature
+    /// and are to be excluded from verification.
+    function liquidateBLSPublicKeyWithSignature(
+        uint256 ed25519Pubkey,
+        uint256 timestamp,
+        bytes32[6] calldata blsSignature,
+        uint64[] memory ids
+    ) external whenBLS381 whenNotPaused whenStarted hasEnoughSigners(ids.length) {
+        uint64 serviceNodeID = _validateBLS381ExitWithSignature(
+            ed25519Pubkey, timestamp, blsSignature, BLS381_LIQUIDATE_TAG, ids);
+
+        _liquidate(serviceNodeID);
+    }
+
+    /// @dev Removes a node whose liquidation has been approved, paying the
+    /// liquidator and the pool their shares of the penalty.
+    function _liquidate(uint64 serviceNodeID) private {
+        ServiceNode storage node = _serviceNodes[serviceNodeID];
+        uint256 deposit          = node.deposit;
+        uint256 operatorStake    = node.contributors[0].stakedAmount;
+        bool inNewToken          = stakedInNewToken[serviceNodeID];
+        bool legacy              = _isLegacy(inNewToken);
         // NOTE: Once `newToken` is set every penalty is `newToken`'s.  A legacy SESH node is slashed the
         // SESH that `seshSwap` turns into it (at the rate it previews for 1e36, rounded up), and that SESH
         // is swapped before paying out.
@@ -901,12 +1292,11 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         uint256 slashed = liquidatorAmount + poolAmount;
         if (legacy)
             slashed = Math.ceilDiv(slashed * 1e36, seshSwap.previewRedeem(1e36));
-        uint256 operatorStake = node.contributors[0].stakedAmount;
         bool capped = slashed > operatorStake;
         if (capped)
             slashed = operatorStake;
 
-        _exitBLSPublicKey(serviceNodeID, node.deposit - slashed);
+        _exitBLSPublicKey(serviceNodeID, deposit - slashed, true);
 
         uint256 proceeds = slashed;
         if (legacy && slashed > 0) {
@@ -953,7 +1343,7 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     /// may necessarily be called multiple times due to gas limits.
     ///
     /// @param nodes Array of service nodes to seed the smart contract with
-    function seedPublicKeyList(SeedServiceNode[] calldata nodes) external onlyOwner {
+    function seedPublicKeyList(SeedServiceNode[] calldata nodes) external onlyOwner whenBN254 {
         if (isStarted)
             revert ContractAlreadyStarted();
 
@@ -1016,6 +1406,44 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         if (serviceNodeIDs[blsPubkeyBytes] != LIST_SENTINEL)
             revert BLSPubkeyAlreadyExists(serviceNodeIDs[blsPubkeyBytes]);
 
+        (id, sn) = serviceNodeInsert(ed25519Pubkey);
+        sn.blsPubkey = blsPubkey;
+
+        // NOTE: Create mapping from <BLS Key> -> <SN Linked List Index>
+        serviceNodeIDs[blsPubkeyBytes] = id;
+
+        if (totalNodes == 1) {
+            _aggregatePubkey = blsPubkey;
+        } else {
+            _aggregatePubkey = BN256G1.add(_aggregatePubkey, blsPubkey);
+        }
+    }
+
+    /// @notice Add a service node with the specified BLS12-381 public key to
+    /// the service node list.  EVM revert if the service node already exists.
+    ///
+    /// @dev `blsPubkey` must be a valid key in the sense of
+    /// `BLS12381.isValidPubkey`, which a successful proof of possession
+    /// check guarantees.
+    ///
+    /// @return id The ID allocated for the service node and a pointer to its storage (equivalent to
+    /// `_serviceNodes[id]`).
+    function bls381ServiceNodeAdd(bytes32[3] calldata blsPubkey, uint256 ed25519Pubkey) private returns (uint64 id, ServiceNode storage sn) {
+        if (ed25519Pubkey == 0)
+            revert NullEd25519Pubkey();
+
+        (id, sn) = serviceNodeInsert(ed25519Pubkey);
+        _bls381Pubkeys[id]     = blsPubkey;
+        _bls381AggregatePubkey = BLS12381.add(_bls381AggregatePubkey, blsPubkey);
+        bls381KeyCount        += 1;
+    }
+
+    /// @dev Adds a service node with the given Ed25519 public key to the end
+    /// of the service node list, leaving its BLS keys to the caller.
+    ///
+    /// @return id The ID allocated for the service node and a pointer to its storage (equivalent to
+    /// `_serviceNodes[id]`).
+    function serviceNodeInsert(uint256 ed25519Pubkey) private returns (uint64 id, ServiceNode storage sn) {
         if (ed25519ToServiceNodeID[ed25519Pubkey] != LIST_SENTINEL)
             revert Ed25519PubkeyAlreadyExists(ed25519ToServiceNodeID[ed25519Pubkey]);
 
@@ -1058,28 +1486,18 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         _serviceNodes[prev].next     = id;            // node->prev->next = node
 
         // NOTE: Assign node info
-        sn.blsPubkey                 = blsPubkey;
         sn.addedTimestamp            = block.timestamp;
         sn.ed25519Pubkey             = ed25519Pubkey;
 
         // NOTE: Update key mappings
         ed25519ToServiceNodeID[ed25519Pubkey] = id;
-
-        // NOTE: Create mapping from <BLS Key> -> <SN Linked List Index>
-        serviceNodeIDs[blsPubkeyBytes] = id;
-
-        if (totalNodes == 1) {
-            _aggregatePubkey = blsPubkey;
-        } else {
-            _aggregatePubkey = BN256G1.add(_aggregatePubkey, blsPubkey);
-        }
-
-        return (id, sn);
     }
 
     /// @notice Delete the node with `nodeID`
     /// @param nodeID The ID of the node to delete
-    function serviceNodeDelete(uint64 nodeID) internal {
+    /// @return bls381Pubkey The node's BLS12-381 public key, or zeros if it
+    /// had none
+    function serviceNodeDelete(uint64 nodeID) internal returns (bytes32[3] memory bls381Pubkey) {
         if (totalNodes <= 0)
             revert InsufficientNodes();
         if (nodeID == LIST_SENTINEL) revert DeleteSentinelNodeNotAllowed();
@@ -1096,8 +1514,12 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         _serviceNodes[node.next].prev = node.prev;
         _serviceNodes[node.prev].next = node.next;
 
-        // NOTE: Update aggregate BLS key
-        _aggregatePubkey = BN256G1.add(_aggregatePubkey, BN256G1.negate(node.blsPubkey));
+        // NOTE: Update aggregate BLS key.  The BN254 aggregate is no longer
+        // used once the contract has switched to BLS12-381, and nodes added
+        // after the switch do not have a BN254 key.
+        if (!bls381Active)
+            _aggregatePubkey = BN256G1.add(_aggregatePubkey, BN256G1.negate(node.blsPubkey));
+        bls381Pubkey = removeBLS381Pubkey(nodeID);
 
         // NOTE: Retrieve node keys
         bytes  memory blsPubkeyBytes = BN256G1.getKeyForG1Point(node.blsPubkey);
@@ -1112,16 +1534,40 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         totalNodes -= 1;
     }
 
+    /// @dev Removes the BLS12-381 public key, if any, of node `nodeID` from
+    /// the node and from the aggregate, and returns it.
+    function removeBLS381Pubkey(uint64 nodeID) private returns (bytes32[3] memory pubkey) {
+        pubkey = _bls381Pubkeys[nodeID];
+        if (BLS12381.isInfinity(pubkey))
+            return pubkey;
+        _bls381AggregatePubkey = BLS12381.subtract(_bls381AggregatePubkey, pubkey);
+        bls381KeyCount        -= 1;
+        delete _bls381Pubkeys[nodeID];
+    }
+
     //////////////////////////////////////////////////////////////
     //                                                          //
     //                        Governance                        //
     //                                                          //
     //////////////////////////////////////////////////////////////
 
-    // @notice Publically allow anyone to recalculate the total nodes and
-    // aggregate public key in the smart contract
+    /// @notice Publically allow anyone to recalculate the total nodes and
+    /// aggregate public key in the smart contract.  Before the switch to
+    /// BLS12-381 signatures this recalculates the BN254 aggregate; after it,
+    /// it recalculates the BLS12-381 aggregate and `bls381KeyCount`.
+    ///
+    /// @dev Before the switch, the BLS12-381 aggregate and key count are left
+    /// alone: every change to the node list or to a node's BLS12-381 key
+    /// updates them, and this function does not change either.
     function rederiveTotalNodesAndAggregatePubkey() public {
+        if (bls381Active) {
+            rederiveBLS381();
+            return;
+        }
         totalNodes = 0;
+        // The loop below assigns the aggregate only if there is a node, so an empty list must leave
+        // it as the point at infinity.
+        delete _aggregatePubkey;
         uint64 currentNode = _serviceNodes[LIST_SENTINEL].next;
         while (currentNode != LIST_SENTINEL) {
             ServiceNode storage sn = _serviceNodes[currentNode];
@@ -1133,6 +1579,108 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
             currentNode = sn.next;
             unchecked { totalNodes += 1; }
         }
+    }
+
+    function rederiveBLS381() private {
+        uint256 nodeCount = 0;
+        uint256 keyCount  = 0;
+        bytes32[3] memory aggregate;
+        for (uint64 id = _serviceNodes[LIST_SENTINEL].next; id != LIST_SENTINEL; id = _serviceNodes[id].next) {
+            bytes32[3] memory pubkey = _bls381Pubkeys[id];
+            if (!BLS12381.isInfinity(pubkey)) {
+                aggregate = BLS12381.add(aggregate, pubkey);
+                keyCount += 1;
+            }
+            nodeCount += 1;
+        }
+        totalNodes             = nodeCount;
+        bls381KeyCount         = keyCount;
+        _bls381AggregatePubkey = aggregate;
+    }
+
+    /// @notice Loads BLS12-381 public keys for nodes, in preparation for
+    /// `activateBLS381`.  Only the owner may call this, and only while the
+    /// contract is paused.  Loading a key for a node that already has one
+    /// replaces it, and loading the key that a node already has leaves the
+    /// node unchanged but still emits it in the event, which the network
+    /// treats as a confirmation of the key.  Keys are not proven by a proof of
+    /// possession: the owner vouches for them.
+    ///
+    /// After the switch to BLS12-381 this changes nothing: every key given
+    /// must be the key that the node already has, or the call reverts with
+    /// `BLS381PubkeyMismatch`, and the call only emits the event again, so that
+    /// an event that the network missed can be repeated.
+    ///
+    /// @param ed25519Pubkeys The Ed25519 public keys of the nodes.
+    /// @param bls381Pubkeys The 96 byte BLS12-381 public keys, one for each
+    /// node in `ed25519Pubkeys`.  Each must be a point in G1's prime-order
+    /// subgroup other than the point at infinity.
+    function loadBLS381Pubkeys(uint256[] calldata ed25519Pubkeys, bytes32[3][] calldata bls381Pubkeys)
+        external onlyOwner whenPaused {
+        uint256 count = ed25519Pubkeys.length;
+        if (bls381Pubkeys.length != count)
+            revert BLS381PubkeysLengthMismatch(count, bls381Pubkeys.length);
+
+        bool active = bls381Active;
+        bytes32[3] memory aggregate;
+        uint256 keyCount;
+        if (!active) {
+            aggregate = _bls381AggregatePubkey;
+            keyCount  = bls381KeyCount;
+        }
+        for (uint256 i = 0; i < count; ) {
+            uint256 ed25519Pubkey = ed25519Pubkeys[i];
+            uint64 serviceNodeID  = ed25519ToServiceNodeID[ed25519Pubkey];
+            if (serviceNodeID == LIST_SENTINEL)
+                revert Ed25519PubkeyNotFound(ed25519Pubkey);
+
+            bytes32[3] memory pubkey   = bls381Pubkeys[i];
+            bytes32[3] storage stored  = _bls381Pubkeys[serviceNodeID];
+            bytes32[3] memory previous = stored;
+            bool unchanged = previous[0] == pubkey[0] && previous[1] == pubkey[1] && previous[2] == pubkey[2];
+            if (active) {
+                // Every stored key is valid, so a key equal to the stored one needs no validation.
+                if (!unchanged)
+                    revert BLS381PubkeyMismatch(ed25519Pubkey);
+            } else {
+                if (!BLS12381.isValidPubkey(pubkey))
+                    revert InvalidBLS381Pubkey(ed25519Pubkey);
+                if (!unchanged) {
+                    if (BLS12381.isInfinity(previous))
+                        keyCount += 1;
+                    else
+                        aggregate = BLS12381.subtract(aggregate, previous);
+                    aggregate = BLS12381.add(aggregate, pubkey);
+                    stored[0] = pubkey[0];
+                    stored[1] = pubkey[1];
+                    stored[2] = pubkey[2];
+                }
+            }
+            unchecked { i += 1; }
+        }
+        if (!active) {
+            _bls381AggregatePubkey = aggregate;
+            bls381KeyCount         = keyCount;
+        }
+
+        emit BLS381PubkeysLoaded(ed25519Pubkeys, bls381Pubkeys);
+    }
+
+    /// @notice Switches the contract permanently from BN254 to BLS12-381
+    /// signatures.  Only the owner may call this, only while the contract is
+    /// paused, and only once every node in the contract has a BLS12-381 public
+    /// key loaded by `loadBLS381Pubkeys`.
+    ///
+    /// After the switch this changes nothing and only emits `BLS381Activated`
+    /// again, with the current number of nodes, so that an event that the
+    /// network missed can be repeated.
+    function activateBLS381() external onlyOwner whenPaused {
+        if (!bls381Active) {
+            if (bls381KeyCount != totalNodes)
+                revert BLS381PubkeysMissing(bls381KeyCount, totalNodes);
+            bls381Active = true;
+        }
+        emit BLS381Activated(totalNodes);
     }
 
     /// @notice Updates the internal threshold for how many non signers an
@@ -1279,18 +1827,18 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     //                                                          //
     //////////////////////////////////////////////////////////////
 
-    /// @notice Validate the signature against `hashToVerify` by negating the
-    /// list of non-signers from the aggregate BLS public key stored on the
-    /// smart contract.
+    /// @notice Validate the signature of `message` by negating the list of
+    /// non-signers from the aggregate BLS public key stored on the smart
+    /// contract.
     ///
     /// This function reverts if the signature can not be verified against
-    /// `hashToVerify`.
+    /// `message`.
     ///
     /// @dev This is internal to allow overriding in tests to bypass the BLS check.
     function validateSignatureOrRevert(
         uint64[] memory listOfNonSigners,
         BLSSignatureParams memory blsSignature,
-        BN256G2.G2Point memory hashToVerify
+        bytes memory message
     ) internal virtual {
         BN256G1.G1Point memory blsPubkey;
         uint256 listOfNonSignersLength = listOfNonSigners.length;
@@ -1301,15 +1849,32 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         }
 
         blsPubkey = BN256G1.add(_aggregatePubkey, BN256G1.negate(blsPubkey));
-        BN256G2.G2Point memory signature = BN256G2.G2Point(
-            [blsSignature.sigs1, blsSignature.sigs0],
-            [blsSignature.sigs3, blsSignature.sigs2]
-        );
-
-        BN256G1.G1Point memory negPubkey = BN256G1.negate(blsPubkey);
-        if (!Pairing.pairing2(BN256G1.P1(), signature, negPubkey, hashToVerify)) {
+        if (!SignatureVerifier.verifyBN254(blsPubkey, blsSignature, message, hashToG2Tag)) {
             revert InvalidBLSSignature(blsPubkey);
         }
+    }
+
+    /// @notice Validate a BLS12-381 aggregate signature of `message` under the
+    /// domain separation tag `tag` against the aggregate public key of the
+    /// nodes other than `listOfNonSigners`.
+    ///
+    /// This function reverts if the signature can not be verified.
+    function _verifyBLS381OrRevert(
+        uint64[] memory listOfNonSigners,
+        bytes32[6] calldata blsSignature,
+        bytes memory tag,
+        bytes memory message
+    ) private view {
+        bytes32[3] memory nonSigners;
+        uint256 listOfNonSignersLength = listOfNonSigners.length;
+        for (uint256 i = 0; i < listOfNonSignersLength; ) {
+            nonSigners = BLS12381.add(nonSigners, _bls381Pubkeys[listOfNonSigners[i]]);
+            unchecked { i += 1; }
+        }
+
+        bytes32[3] memory signers = BLS12381.subtract(_bls381AggregatePubkey, nonSigners);
+        if (!SignatureVerifier.verifyBLS381(signers, blsSignature, tag, message))
+            revert InvalidBLS381Signature();
     }
 
     /// @notice Verify that time-since the timestamp has not exceeded the expiry
@@ -1360,14 +1925,17 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         return balance > staked ? balance - staked : 0;
     }
 
-    /// @notice Getter function for the aggregatePubkey
-    function aggregatePubkey() external view returns (BN256G1.G1Point memory) {
+    /// @notice Getter function for the aggregatePubkey.  Reverts after the
+    /// switch to BLS12-381 signatures, when the BN254 aggregate is no longer
+    /// maintained.
+    function aggregatePubkey() external view whenBN254 returns (BN256G1.G1Point memory) {
         return _aggregatePubkey;
     }
 
-    /// @notice Getter for obtaining all registered service node unique ids + pubkeys at once
+    /// @notice Getter for obtaining all registered service node unique ids + pubkeys at once.
+    /// Reverts after the switch to BLS12-381 signatures: see `allServiceNodeIDsV2`.
     /// @return ids an array of unique ids; and pubkeys an array of the same length of ids of associated pubkeys
-    function allServiceNodeIDs() external view returns (uint64[] memory ids, BN256G1.G1Point[] memory pubkeys) {
+    function allServiceNodeIDs() external view whenBN254 returns (uint64[] memory ids, BN256G1.G1Point[] memory pubkeys) {
         ids = new uint64[](totalNodes);
         pubkeys = new BN256G1.G1Point[](totalNodes);
 
@@ -1381,6 +1949,47 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         }
 
         return (ids, pubkeys);
+    }
+
+    /// @notice Getter for all registered service node IDs with their Ed25519
+    /// and BLS12-381 public keys.  A node without a BLS12-381 public key has
+    /// all zeros in `bls381Pubkeys`, which can only happen before the switch
+    /// to BLS12-381 signatures.
+    /// @return ids The node IDs, in list order.
+    /// @return ed25519Pubkeys The Ed25519 public key of each node in `ids`.
+    /// @return bls381Pubkeys The 96 byte BLS12-381 public key of each node in
+    /// `ids`.
+    function allServiceNodeIDsV2() external view returns (
+        uint64[] memory ids,
+        uint256[] memory ed25519Pubkeys,
+        bytes32[3][] memory bls381Pubkeys
+    ) {
+        ids            = new uint64[](totalNodes);
+        ed25519Pubkeys = new uint256[](totalNodes);
+        bls381Pubkeys  = new bytes32[3][](totalNodes);
+
+        uint64 currentNode = _serviceNodes[LIST_SENTINEL].next;
+        for (uint256 i = 0; currentNode != LIST_SENTINEL; ) {
+            ServiceNode storage sn = _serviceNodes[currentNode];
+            ids[i]                 = currentNode;
+            ed25519Pubkeys[i]      = sn.ed25519Pubkey;
+            bls381Pubkeys[i]       = _bls381Pubkeys[currentNode];
+            currentNode            = sn.next;
+            unchecked { i += 1; }
+        }
+    }
+
+    /// @notice Getter for the sum of the BLS12-381 public keys of the nodes in
+    /// the contract that have one, as 96 bytes X || Y; all zeros if there are
+    /// none.
+    function bls381AggregatePubkey() external view returns (bytes32[3] memory) {
+        return _bls381AggregatePubkey;
+    }
+
+    /// @notice Getter for the 96 byte BLS12-381 public key of a node; all
+    /// zeros if the node does not exist or does not have one.
+    function bls381Pubkey(uint64 serviceNodeID) external view returns (bytes32[3] memory) {
+        return _bls381Pubkeys[serviceNodeID];
     }
 
     /// @dev Builds a tag string using a base tag and contract-specific
