@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0
 pragma solidity ^0.8.26;
 
-import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import "openzeppelin-contracts-5.0.2/token/ERC20/IERC20.sol";
 import "../libraries/BN256G1.sol";
 
 interface IServiceNodeRewards {

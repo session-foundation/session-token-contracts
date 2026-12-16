@@ -12,11 +12,11 @@ importers:
         specifier: ^4.0.2
         version: 4.0.2
       '@openzeppelin/contracts':
-        specifier: ^5.0.2
-        version: 5.0.2
+        specifier: ^5.7.0
+        version: 5.7.0
       '@openzeppelin/contracts-upgradeable':
-        specifier: ^5.0.2
-        version: 5.0.2(@openzeppelin/contracts@5.0.2)
+        specifier: ^5.7.0
+        version: 5.7.0(@openzeppelin/contracts@5.7.0)
       '@openzeppelin/hardhat-upgrades':
         specifier: ^3.3.0
         version: 3.3.0(@nomicfoundation/hardhat-ethers@3.0.5(ethers@6.8.1)(hardhat@2.30.0(ts-node@10.9.1(@types/node@22.7.5)(typescript@5.3.2))(typescript@5.3.2)))(@nomicfoundation/hardhat-verify@2.0.10(hardhat@2.30.0(ts-node@10.9.1(@types/node@22.7.5)(typescript@5.3.2))(typescript@5.3.2)))(ethers@6.8.1)(hardhat@2.30.0(ts-node@10.9.1(@types/node@22.7.5)(typescript@5.3.2))(typescript@5.3.2))
@@ -81,6 +81,12 @@ importers:
       hardhat-gas-reporter:
         specifier: ^1.0.9
         version: 1.0.9(hardhat@2.30.0(ts-node@10.9.1(@types/node@22.7.5)(typescript@5.3.2))(typescript@5.3.2))
+      openzeppelin-contracts-5.0.2:
+        specifier: npm:@openzeppelin/contracts@5.0.2
+        version: '@openzeppelin/contracts@5.0.2'
+      openzeppelin-contracts-upgradeable-5.0.2:
+        specifier: npm:@openzeppelin/contracts-upgradeable@5.0.2
+        version: '@openzeppelin/contracts-upgradeable@5.0.2(@openzeppelin/contracts@5.7.0)'
       solidity-coverage:
         specifier: ^0.8.5
         version: 0.8.5(hardhat@2.30.0(ts-node@10.9.1(@types/node@22.7.5)(typescript@5.3.2))(typescript@5.3.2))
@@ -497,8 +503,16 @@ packages:
     peerDependencies:
       '@openzeppelin/contracts': 5.0.2
 
+  '@openzeppelin/contracts-upgradeable@5.7.0':
+    resolution: {integrity: sha512-dHA/P3AFsnNXcv82Kge/v35kK0ByNe1EFv4vvOnl//lc8svwRcj5i/bdXd5mdMolD4rjSKy6EWOwc6+7h1gjaQ==}
+    peerDependencies:
+      '@openzeppelin/contracts': 5.7.0
+
   '@openzeppelin/contracts@5.0.2':
     resolution: {integrity: sha512-ytPc6eLGcHHnapAZ9S+5qsdomhjo6QBHTDRRBFfTxXIpsicMhVPouPgmUPebZZZGX7vt9USA+Z+0M0dSVtSUEA==}
+
+  '@openzeppelin/contracts@5.7.0':
+    resolution: {integrity: sha512-IL2AZpI+7THMzt1u6Cxmc1zLwVnudtUGvrqXQ/HnbLKfQ/8dIWMMQPDwPIjRQzNrlAo4cxZaCGRB/XvwPo9ILA==}
 
   '@openzeppelin/defender-sdk-base-client@1.14.4':
     resolution: {integrity: sha512-tOePVQLKpqfGQ1GMzHvSBNd2psPYd86LDNpvdl5gjD0Y2kW/zNh5qBXy29RraGtk/qc8zs9hzS5pAOh0vhGkGQ==}
@@ -3089,11 +3103,17 @@ snapshots:
       '@nomicfoundation/solidity-analyzer-linux-x64-musl': 0.1.2
       '@nomicfoundation/solidity-analyzer-win32-x64-msvc': 0.1.2
 
-  '@openzeppelin/contracts-upgradeable@5.0.2(@openzeppelin/contracts@5.0.2)':
+  '@openzeppelin/contracts-upgradeable@5.0.2(@openzeppelin/contracts@5.7.0)':
     dependencies:
-      '@openzeppelin/contracts': 5.0.2
+      '@openzeppelin/contracts': 5.7.0
+
+  '@openzeppelin/contracts-upgradeable@5.7.0(@openzeppelin/contracts@5.7.0)':
+    dependencies:
+      '@openzeppelin/contracts': 5.7.0
 
   '@openzeppelin/contracts@5.0.2': {}
+
+  '@openzeppelin/contracts@5.7.0': {}
 
   '@openzeppelin/defender-sdk-base-client@1.14.4':
     dependencies:

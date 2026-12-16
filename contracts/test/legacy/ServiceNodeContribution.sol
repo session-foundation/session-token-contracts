@@ -4,7 +4,7 @@ pragma solidity ^0.8.26;
 import "./libraries/Shared.sol";
 import "./interfaces/IServiceNodeRewards.sol";
 import "./interfaces/IServiceNodeContribution.sol";
-import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import "openzeppelin-contracts-5.0.2/token/ERC20/utils/SafeERC20.sol";
 
 /// @title Service Node Contribution Contract
 ///

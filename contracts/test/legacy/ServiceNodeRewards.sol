@@ -3,13 +3,13 @@ pragma solidity ^0.8.26;
 
 import "./interfaces/IServiceNodeRewards.sol";
 
-import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
-import "@openzeppelin/contracts-upgradeable/access/Ownable2StepUpgradeable.sol";
-import "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
+import "openzeppelin-contracts-5.0.2/token/ERC20/IERC20.sol";
+import "openzeppelin-contracts-5.0.2/token/ERC20/utils/SafeERC20.sol";
+import "openzeppelin-contracts-upgradeable-5.0.2/access/Ownable2StepUpgradeable.sol";
+import "openzeppelin-contracts-upgradeable-5.0.2/utils/PausableUpgradeable.sol";
 import "./libraries/Pairing.sol";
 
-import "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
+import "openzeppelin-contracts-upgradeable-5.0.2/proxy/utils/Initializable.sol";
 
 /// @title Service Node Rewards Contract
 /// @notice This contract manages the rewards and public keys for service nodes.

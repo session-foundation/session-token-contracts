@@ -4,8 +4,8 @@ pragma solidity ^0.8.26;
 import "./ServiceNodeContribution.sol";
 import "./interfaces/IServiceNodeRewards.sol";
 import "./interfaces/IServiceNodeContributionFactory.sol";
-import "@openzeppelin/contracts-upgradeable/access/Ownable2StepUpgradeable.sol";
-import "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
+import "openzeppelin-contracts-upgradeable-5.0.2/access/Ownable2StepUpgradeable.sol";
+import "openzeppelin-contracts-upgradeable-5.0.2/utils/PausableUpgradeable.sol";
 
 contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeable, PausableUpgradeable, IServiceNodeContributionFactory {
 
