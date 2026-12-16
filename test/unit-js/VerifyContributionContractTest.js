@@ -2,7 +2,8 @@ const { expect } = require("chai");
 const { ethers, upgrades } = require("hardhat");
 const { ed25519 } = require("@noble/curves/ed25519.js");
 const { linkedFactory, LINKED_LIBRARIES } = require("../../scripts/linking");
-const { createContributionContract } = require("../../scripts/verify-contribution-contract.js");
+const hre = require("hardhat");
+const { createContributionContract, verifyContributionContract } = require("../../scripts/verify-contribution-contract.js");
 const bls = require("../../scripts/bls381.js");
 const setup = require("./rewardsSetup.js");
 
@@ -76,6 +77,12 @@ describe("Creating the contribution contract that the explorer verifies", functi
         expect(receipt).to.equal(null);
         expect(await ethers.provider.getCode(address)).to.equal("0x");
         expect(await factory.owns(address)).to.equal(false);
+    });
+
+    it("refuses to verify on a local network", async function () {
+        await addNewToken();
+        const created = await createContributionContract(factory, signer);
+        await expect(verifyContributionContract(hre, created)).to.be.rejectedWith("refusing to verify on network hardhat");
     });
 
     it("refuses a rewards contract without a new token", async function () {

@@ -121,10 +121,19 @@ describe("Preparing the upgrade of the deployed implementations", function () {
     });
 
     it("reports every failed verification without stopping", async function () {
-        // The local network has no explorer, so each verification fails.
-        const failed = await verifyAll(plan.verifications);
+        const tried = [];
+        const failing = async (args) => {
+            tried.push(args.address);
+            throw new Error(`no explorer for ${args.address}`);
+        };
+        const failed = await verifyAll(plan.verifications, failing);
+        expect(tried).to.deep.equal(plan.verifications.map((v) => v.address));
         expect(failed.map((f) => f.address)).to.deep.equal(plan.verifications.map((v) => v.address));
-        for (const f of failed) expect(f.error).to.be.a("string").and.not.equal("");
+        for (const f of failed) expect(f.error).to.equal(`no explorer for ${f.address}`);
+    });
+
+    it("refuses to verify anything on a local network", async function () {
+        await expect(verifyAll(plan.verifications)).to.be.rejectedWith("refusing to verify on network hardhat");
     });
 });
 

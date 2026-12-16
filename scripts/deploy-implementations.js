@@ -56,7 +56,8 @@
 //   REWARDS_CONTRACT, POOL_CONTRACT  optional contract names to deploy, for networks that run the
 //                                  Testnet variants (default ServiceNodeRewards, RewardRatePool)
 //   SKIP_VERIFY=1                  do not verify on the explorer, for networks that have none, such
-//                                  as a private devnet
+//                                  as a private devnet; the script never verifies on a local network
+//                                  (see explorer.js) whatever this says
 //   DRY_RUN=1                      rehearse on a fork instead, as described above
 //   EXPECTED_REWARDS_IMPLEMENTATION, EXPECTED_POOL_IMPLEMENTATION, EXPECTED_FACTORY_IMPLEMENTATION
 //                                  optional, dry run only: the implementations that the proxies
@@ -82,6 +83,7 @@ const hre = require('hardhat');
 const { ethers, upgrades, network } = hre;
 const { deployLinkedLibraries, LINKED_LIBRARIES } = require('./linking');
 const prefetch = require('./fork-prefetch');
+const { refuseLocalNetwork } = require('./explorer');
 
 const REWARDS_NAME = 'contracts/ServiceNodeRewards.sol:ServiceNodeRewards';
 const POOL_NAME = 'contracts/RewardRatePool.sol:RewardRatePool';
@@ -245,13 +247,19 @@ async function prepareUpgrades(config) {
 
 /**
  * Verifies each of `verifications` on the explorer, continuing past failures, and returns the
- * ones that failed, each with the error's message.
+ * ones that failed, each with the error's message.  Throws, before any verification, on a local
+ * network.  `verify`, which takes the arguments of hardhat-verify's verify:verify task, replaces
+ * the explorer call, for tests; it is not subject to the local network check.
  */
-async function verifyAll(verifications) {
+async function verifyAll(verifications, verify) {
+  if (!verify) {
+    await refuseLocalNetwork(hre);
+    verify = (args) => hre.run('verify:verify', args);
+  }
   const failed = [];
   for (const verification of verifications) {
     try {
-      await hre.run('verify:verify', { ...verification, force: true });
+      await verify({ ...verification, force: true });
     } catch (error) {
       failed.push({ ...verification, error: error.message });
     }

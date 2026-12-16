@@ -18,9 +18,13 @@
 //   FACTORY=0x... npx hardhat run scripts/verify-contribution-contract.js --network <network>
 //
 // Environment:
-//   FACTORY    the ServiceNodeContributionFactory proxy
-//   DRY_RUN=1  simulate the factory call instead of sending it, print what would be sent and the
-//              constructor arguments, and do not call the explorer
+//   FACTORY        the ServiceNodeContributionFactory proxy
+//   DRY_RUN=1      simulate the factory call instead of sending it, print what would be sent and the
+//                  constructor arguments, and do not call the explorer
+//   SKIP_VERIFY=1  create the contract and print its constructor arguments, but do not call the
+//                  explorer
+//
+// The script never calls the explorer on a local network (see explorer.js), whatever these say.
 //
 // The constructor arguments are printed, plain and ABI-encoded, so that the verification can be
 // repeated by hand if the explorer call fails.
@@ -28,6 +32,7 @@
 const { ethers } = require("ethers");
 const { ed25519 } = require("@noble/curves/ed25519.js");
 const bls = require("./bls381.js");
+const { refuseLocalNetwork } = require("./explorer.js");
 
 const FACTORY_NAME = "contracts/ServiceNodeContributionFactory.sol:ServiceNodeContributionFactory";
 const CONTRIBUTION_NAME = "contracts/ServiceNodeContribution.sol:ServiceNodeContribution";
@@ -153,12 +158,24 @@ async function main() {
     console.log(JSON.stringify(printable(result.constructorArguments), null, 2));
     console.log(`ABI-encoded constructor arguments: ${encoded.slice(2)}`);
     if (dryRun) return;
+    if (process.env.SKIP_VERIFY === "1") {
+        console.log("SKIP_VERIFY=1: the contract was not verified on the explorer.");
+        return;
+    }
+    await verifyContributionContract(hre, result);
+}
 
+/**
+ * Verifies the contribution contract that `createContributionContract` returned as `created` on
+ * `hre`'s network's explorer.  Throws, before any request, on a local network.
+ */
+async function verifyContributionContract(hre, created) {
+    await refuseLocalNetwork(hre);
     // The explorer has to have indexed the new contract before it can verify it.
-    await signer.provider.waitForTransaction(result.receipt.hash, 5);
+    await hre.ethers.provider.waitForTransaction(created.receipt.hash, 5);
     await hre.run("verify:verify", {
-        address: result.address,
-        constructorArguments: result.constructorArguments,
+        address: created.address,
+        constructorArguments: created.constructorArguments,
         contract: CONTRIBUTION_NAME,
     });
 }
@@ -172,4 +189,4 @@ if (require.main === module) {
         });
 }
 
-module.exports = { makeRegistration, createContributionContract };
+module.exports = { makeRegistration, createContributionContract, verifyContributionContract };
