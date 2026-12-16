@@ -94,6 +94,7 @@ describe("Multi-contributor contracts with a separate admin", function () {
             const { contract, node, event } = await deployFor(admin, vesting.target);
             expect(event.args.operator).to.equal(vesting.target);
             expect(event.args.admin).to.equal(admin.address);
+            expect(event.args.token).to.equal(token.target);
             expect(await contract.operator()).to.equal(vesting.target);
             expect(await contract.admin()).to.equal(admin.address);
 
@@ -327,7 +328,7 @@ describe("Multi-contributor contracts with a separate admin", function () {
             const tx = factory.connect(operator).deploy(key, popFor(node, operator.address), params(node), [], false);
             await expect(tx)
                 .to.emit(factory, "NewServiceNodeContributionContractV2")
-                .withArgs(anyValue, node.ed25519, operator.address, operator.address);
+                .withArgs(anyValue, token.target, node.ed25519, operator.address, operator.address);
             const receipt = await (await tx).wait();
             const event = receipt.logs.map((l) => factory.interface.parseLog(l)).find((e) => e);
             const contract = await ethers.getContractAt(CONTRIBUTION, event.args.contributorContract);
@@ -426,6 +427,7 @@ describe("Multi-contributor contracts with a separate admin", function () {
             const { contract, node, event } = await deployForNewToken(admin, operator.address);
             expect(event.args.operator).to.equal(operator.address);
             expect(event.args.admin).to.equal(admin.address);
+            expect(event.args.token).to.equal(newToken.target);
             expect(await contract.operator()).to.equal(operator.address);
             expect(await contract.admin()).to.equal(admin.address);
             expect(await contract.TOKEN()).to.equal(newToken.target);

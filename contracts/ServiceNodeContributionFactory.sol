@@ -18,11 +18,15 @@ contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeabl
     mapping(address => bool) public deployedContracts;
 
     // Events
-    /// @notice A multi-contrib contract was created.  `admin` is the account
-    /// that created it and configures it, and `operator` the account that runs
-    /// the node; they are the same for a contract created with `deploy`.
+    /// @notice A multi-contrib contract was created.  `token` is the token
+    /// that it stakes: the rewards contract's SESH, or its `newToken` for a
+    /// contract created with `deployNewToken` or `deployForNewToken`.  `admin`
+    /// is the account that created it and configures it, and `operator` the
+    /// account that runs the node; they are the same for a contract created
+    /// with `deploy` or `deployNewToken`.
     event NewServiceNodeContributionContractV2(
         address indexed contributorContract,
+        address token,
         uint256 serviceNodePubkey,
         address indexed operator,
         address indexed admin
@@ -125,7 +129,8 @@ contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeabl
             inNewToken
         ));
         deployedContracts[result] = true;
-        emit NewServiceNodeContributionContractV2(result, params.serviceNodePubkey, operator, msg.sender);
+        emit NewServiceNodeContributionContractV2(result, address(ServiceNodeContribution(result).TOKEN()),
+                                                  params.serviceNodePubkey, operator, msg.sender);
     }
 
     /// @notice Pause to prevent new multi-contrib contracts being deployed

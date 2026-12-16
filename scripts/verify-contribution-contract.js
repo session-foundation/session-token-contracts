@@ -116,6 +116,9 @@ async function createContributionContract(factory, signer, { dryRun = false } = 
         .find((event) => event && event.name === "NewServiceNodeContributionContractV2");
     if (!created) throw new Error(`transaction ${receipt.hash} created no contribution contract`);
     const address = created.args.contributorContract;
+    const newToken = await rewards.newToken();
+    if (created.args.token !== newToken)
+        throw new Error(`the factory created ${address} staking ${created.args.token}, not the new token ${newToken}`);
 
     // The library passed the rewards contract's maxContributors at the time of the transaction,
     // which the new contract keeps.
