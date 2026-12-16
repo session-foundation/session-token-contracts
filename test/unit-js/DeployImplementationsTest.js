@@ -6,7 +6,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const { deployLinkedLibraries } = require("../../scripts/linking");
-const { prepareUpgrades, verifyAll, rehearseUpgrade, checkManifestIsolation, prefetchForkState,
+const { checkPreconditions, prepareUpgrades, verifyAll, rehearseUpgrade, checkManifestIsolation, prefetchForkState,
         OLD_REWARDS_ABI, OLD_POOL_ABI, OLD_FACTORY_ABI } = require("../../scripts/deploy-implementations.js");
 const prefetch = require("../../scripts/fork-prefetch.js");
 const http = require("http");
@@ -45,37 +45,51 @@ describe("Linked libraries", function () {
     });
 });
 
+/**
+ * Deploys proxies of the deployed (legacy) rewards contract, pool and factory, owned by the first
+ * signer, with a new token and a swap, and returns them with the configuration of their upgrade.
+ */
+async function deployLegacy() {
+    const [owner] = await ethers.getSigners();
+    const token = await setup.deployToken();
+    const pool = await upgrades.deployProxy(await ethers.getContractFactory(LEGACY_POOL), [owner.address, token.target]);
+    const rewards = await upgrades.deployProxy(await ethers.getContractFactory(LEGACY_REWARDS),
+                                               setup.initArgs(token.target, pool.target));
+    await (await pool.setBeneficiary(rewards.target)).wait();
+    const factory = await upgrades.deployProxy(await ethers.getContractFactory(LEGACY_FACTORY), [rewards.target]);
+    const newToken = await (await ethers.getContractFactory("MockERC20")).deploy("New Token", "NEW", 10n ** 24n);
+    const swap = await (await ethers.getContractFactory("MockTokenSwap")).deploy(token.target, newToken.target, 1, 4);
+    const config = {
+        rewardsProxy: rewards.target,
+        factoryProxy: factory.target,
+        newToken: newToken.target,
+        requirement: 25_000n,
+        claimThreshold: 250_000n,
+        poolRate: 151n,
+        cutoff: 1_000_000n,
+        swap: swap.target,
+    };
+    return { owner, token, pool, rewards, factory, newToken, swap, config };
+}
+
 // The deployments and the owner's transactions of scripts/deploy-implementations.js, for proxies
-// that run the deployed (legacy) rewards contract and factory.  The explorer verification itself
-// cannot run on a local network.
+// that run the deployed (legacy) rewards contract, pool and factory, prepared by an account that
+// owns none of them.  The explorer verification itself cannot run on a local network.
 describe("Preparing the upgrade of the deployed implementations", function () {
     this.timeout(0);
-    let owner, token, pool, rewards, factory, newToken, swap, plan;
+    let owner, deployer, token, pool, rewards, factory, newToken, swap, plan;
 
     before(async function () {
-        [owner] = await ethers.getSigners();
-        token = await setup.deployToken();
-        pool = await setup.deployPool(token);
-        rewards = await upgrades.deployProxy(await ethers.getContractFactory(LEGACY_REWARDS),
-                                             setup.initArgs(token.target, pool.target));
-        await (await pool.setBeneficiary(rewards.target)).wait();
-        factory = await upgrades.deployProxy(await ethers.getContractFactory(LEGACY_FACTORY), [rewards.target]);
-        newToken = await (await ethers.getContractFactory("MockERC20")).deploy("New Token", "NEW", 10n ** 24n);
-        swap = await (await ethers.getContractFactory("MockTokenSwap")).deploy(token.target, newToken.target, 1, 4);
-        plan = await prepareUpgrades({
-            rewardsProxy: rewards.target,
-            factoryProxy: factory.target,
-            newToken: newToken.target,
-            requirement: 25_000n,
-            claimThreshold: 250_000n,
-            poolRate: 151n,
-            cutoff: 1_000_000n,
-            swap: swap.target,
-        });
+        let config;
+        ({ owner, token, pool, rewards, factory, newToken, swap, config } = await deployLegacy());
+        deployer = (await ethers.getSigners())[3];
+        plan = await prepareUpgrades({ ...config, deployer });
     });
 
     it("deploys the libraries and the implementations that link them", async function () {
         expect(plan.owner).to.equal(owner.address);
+        expect(plan.preconditions.proxies.rewards.implementation)
+            .to.equal(await upgrades.erc1967.getImplementationAddress(rewards.target));
         expect(Object.keys(plan.libraries)).to.deep.equal([REWARDS_LIB, DEPLOYER_LIB]);
         for (const address of [...Object.values(plan.libraries), ...Object.values(plan.implementations)])
             expect(await ethers.provider.getCode(address)).to.not.equal("0x");
@@ -102,21 +116,21 @@ describe("Preparing the upgrade of the deployed implementations", function () {
         const [proxy, implementation] = admin.decodeFunctionData("upgradeAndCall", upgrade.data);
         expect([proxy, implementation]).to.deep.equal([pool.target, plan.implementations.pool]);
 
-        // The test's pool already runs the current RewardRatePool, whose initializeV2 has nothing
-        // to move, so the pool's upgrade is checked above but not executed.
-        for (const [i, transaction] of plan.transactions.entries()) {
-            if (i === 1) continue;
+        for (const transaction of plan.transactions) {
+            expect(transaction.from).to.equal(owner.address);
             await (await owner.sendTransaction({ to: transaction.to, data: transaction.data })).wait();
         }
         expect(await upgrades.erc1967.getImplementationAddress(rewards.target)).to.equal(plan.implementations.rewards);
+        expect(await upgrades.erc1967.getImplementationAddress(pool.target)).to.equal(plan.implementations.pool);
         expect(await upgrades.erc1967.getImplementationAddress(factory.target)).to.equal(plan.implementations.factory);
         const upgraded = await ethers.getContractAt(REWARDS, rewards.target);
         expect(await upgraded.newToken()).to.equal(newToken.target);
         expect(await upgraded.newTokenStakingRequirement()).to.equal(25_000n);
         expect(await upgraded.grandfatherCutoff()).to.equal(1_000_000n);
         expect(await upgraded.seshSwap()).to.equal(swap.target);
-        expect(await pool.currencies()).to.deep.equal([token.target, newToken.target]);
-        const [seshRate] = await pool.currencyInfo(token.target);
+        const upgradedPool = await ethers.getContractAt(POOL, pool.target);
+        expect(await upgradedPool.currencies()).to.deep.equal([token.target, newToken.target]);
+        const [seshRate] = await upgradedPool.currencyInfo(token.target);
         expect(seshRate).to.equal(0n);
     });
 
@@ -134,6 +148,70 @@ describe("Preparing the upgrade of the deployed implementations", function () {
 
     it("refuses to verify anything on a local network", async function () {
         await expect(verifyAll(plan.verifications)).to.be.rejectedWith("refusing to verify on network hardhat");
+    });
+});
+
+// The checks that both the real run and the dry run make before deploying anything.  Each refusal
+// is checked to come before any deployment by the deployer's transaction count.
+describe("Checking the upgrade's preconditions", function () {
+    this.timeout(0);
+    let owner, other, deployer, deployed, config;
+
+    beforeEach(async function () {
+        [owner, other, , deployer] = await ethers.getSigners();
+        deployed = await deployLegacy();
+        config = { ...deployed.config, deployer };
+    });
+
+    /** Expects `prepareUpgrades(config)` to fail with `message` without sending a transaction. */
+    async function expectRefusal(config, message) {
+        const nonce = await ethers.provider.getTransactionCount(deployer.address);
+        await expect(prepareUpgrades(config)).to.be.rejectedWith(message);
+        expect(await ethers.provider.getTransactionCount(deployer.address)).to.equal(nonce);
+    }
+
+    it("pass for the deployed contracts, read by an account that owns none of them", async function () {
+        const checked = await checkPreconditions(config);
+        expect(checked.owner).to.equal(owner.address);
+        expect(checked.poolProxy).to.equal(deployed.pool.target);
+        for (const name of ["rewards", "pool", "factory"]) {
+            expect(checked.proxies[name].version).to.equal(1n);
+            expect(checked.proxies[name].initializedVersion).to.equal(1n);
+            expect(checked.proxies[name].proxyAdminOwner).to.equal(owner.address);
+        }
+    });
+
+    it("refuse a proxy that already runs the upgraded implementation", async function () {
+        const plan = await prepareUpgrades(config);
+        await (await owner.sendTransaction({ to: plan.transactions[0].to, data: plan.transactions[0].data })).wait();
+        await expectRefusal(config, "the rewards proxy runs VERSION 2, not 1: it has already been upgraded");
+        await expectRefusal(config, "the rewards proxy's initialised version is 2, not 1, so initializeV2 cannot run");
+    });
+
+    it("refuse a proxy that does not run the expected implementation", async function () {
+        const pool = await upgrades.erc1967.getImplementationAddress(deployed.pool.target);
+        await expectRefusal({ ...config, expected: { rewards: pool } }, "the rewards proxy's implementation is");
+        const rewards = await upgrades.erc1967.getImplementationAddress(deployed.rewards.target);
+        const checked = await checkPreconditions({ ...config, expected: { rewards } });
+        expect(checked.proxies.rewards.implementation).to.equal(rewards);
+    });
+
+    it("refuse addresses that are not the contracts that they should be", async function () {
+        await expectRefusal({ ...config, factoryProxy: deployed.rewards.target }, "the factory proxy");
+        await expectRefusal({ ...config, rewardsProxy: deployed.pool.target }, "the rewards proxy");
+        await expectRefusal({ ...config, rewardsProxy: other.address }, "the rewards proxy");
+        await expectRefusal({ ...config, newToken: other.address }, `NEW_TOKEN ${other.address} is not a contract`);
+
+        const otherRewards = await upgrades.deployProxy(await ethers.getContractFactory(LEGACY_REWARDS),
+                                                        setup.initArgs(deployed.token.target, deployed.pool.target));
+        await expectRefusal({ ...config, rewardsProxy: otherRewards.target },
+                            `the factory's stakingRewardsContract is ${deployed.rewards.target}, not the rewards proxy`);
+    });
+
+    it("refuse contracts that do not all have the same owner", async function () {
+        await (await deployed.pool.transferOwnership(other.address)).wait();
+        await (await deployed.pool.connect(other).acceptOwnership()).wait();
+        await expectRefusal(config, `owned by ${owner.address}, ${other.address}, not by one owner`);
     });
 });
 
@@ -293,7 +371,7 @@ describe("Rehearsing the upgrade", function () {
 
     it("fails when a proxy does not run the expected implementation", async function () {
         const expected = { pool: await upgrades.erc1967.getImplementationAddress(rewards.target) };
-        await expect(rehearseUpgrade(config, { expected, log: quiet })).to.be.rejectedWith("not the expected");
+        await expect(rehearseUpgrade({ ...config, expected }, { log: quiet })).to.be.rejectedWith("not the expected");
     });
 
     it("refuses a deployer that has a balance", async function () {

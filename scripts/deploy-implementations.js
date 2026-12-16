@@ -2,10 +2,11 @@
 // ServiceNodeContributionFactory proxies to this checkout's contracts, for an owner that cannot run
 // hardhat (a multisig):
 //
-//  1. Checks each new implementation's storage layout against the one its proxy runs now (as
+//  1. Checks that the proxies are in the state that the upgrade assumes (see checkPreconditions),
+//     and each new implementation's storage layout against the one its proxy runs now (as
 //     recorded in this checkout's .openzeppelin manifest for the network), then deploys the
 //     implementations and the libraries they link. Any funded account can do this; the proxies are
-//     not touched.
+//     not touched, and the deploying account need not own anything.
 //  2. Prints, as JSON, the addresses of the libraries and the implementations, and the transactions
 //     that the owners must then execute, in order, each as the account that must send it, the
 //     address to call and its calldata: the three upgrades, then listing the new token in the
@@ -60,8 +61,8 @@
 //                                  (see explorer.js) whatever this says
 //   DRY_RUN=1                      rehearse on a fork instead, as described above
 //   EXPECTED_REWARDS_IMPLEMENTATION, EXPECTED_POOL_IMPLEMENTATION, EXPECTED_FACTORY_IMPLEMENTATION
-//                                  optional, dry run only: the implementations that the proxies
-//                                  must run now; without them the current ones are only printed
+//                                  optional: the implementations that the proxies must run now;
+//                                  without them the current ones are only printed
 //   RECIPIENTS                     optional, dry run only: comma-separated reward recipients whose
 //                                  records must survive the upgrade
 
@@ -107,21 +108,18 @@ function env(name) {
 }
 
 const PROXY_ADMIN = new ethers.Interface([
-  'function owner() view returns (address)',
-  'function UPGRADE_INTERFACE_VERSION() view returns (string)',
   'function upgradeAndCall(address proxy, address implementation, bytes data) payable',
 ]);
 
-async function ownerOf(address) {
-  return new ethers.Contract(address, ['function owner() view returns (address)'], ethers.provider).owner();
-}
-
-async function upgradeTx(description, proxy, implementation, data) {
-  const admin = await upgrades.erc1967.getAdminAddress(proxy);
+/**
+ * Returns the owner's transaction that upgrades `proxy`, whose ProxyAdmin is `proxyAdmin`, to
+ * `implementation`, calling it with `data`.
+ */
+function upgradeTx(description, { proxy, proxyAdmin }, owner, implementation, data) {
   return {
     description,
-    from: await ownerOf(admin),
-    to: admin,
+    from: owner,
+    to: proxyAdmin,
     data: PROXY_ADMIN.encodeFunctionData('upgradeAndCall', [proxy, implementation, data]),
   };
 }
@@ -149,12 +147,114 @@ function plain(value) {
 }
 
 /**
- * Deploys the libraries and the implementations for the upgrade described by `config` (the
- * environment settings above, parsed: rewardsProxy, factoryProxy, newToken, requirement,
- * claimThreshold, poolRate, cutoff, swap, optionally rewardsContract and poolContract, and
- * optionally the `deployer` signer, by default the network's first account), and returns the plan:
+ * Checks that the contracts of the upgrade described by `config` (as for `prepareUpgrades`) are in
+ * the state that the upgrade assumes, and returns what it read: the pool proxy, SESH, the one
+ * owner of every contract and ProxyAdmin, each proxy's implementation, ProxyAdmin and owners, and
+ * the sizes of the new contracts.  Throws, listing every failure and what was read, if:
  *
- * - `owner`: the owner of the rewards proxy's ProxyAdmin;
+ * - the new token or the swap is not a contract;
+ * - an address is not the contract that it should be: the factory's rewards contract must be the
+ *   rewards proxy, and the rewards contract's pool must pay out to it in SESH;
+ * - a proxy does not run the implementation in `config.expected` ({ rewards, pool, factory }),
+ *   where one is given;
+ * - a contract has already been upgraded: each must run VERSION 1, and the rewards contract and
+ *   the pool must not have run an initialiser past the first, so that initializeV2 can run;
+ * - a ProxyAdmin does not have the upgrade interface that the owner's transactions use;
+ * - the contracts and the ProxyAdmins do not all have the same owner, as the owner's transactions
+ *   are one batch for one owner to execute;
+ * - a new contract is over the code size limit.
+ */
+async function checkPreconditions(config) {
+  const failures = [];
+  const expected = config.expected ?? {};
+  // Calls a getter of the contract at `address`, recording a failure and returning undefined if
+  // the call fails, as it does when `address` is not the contract that it should be.
+  async function read(label, address, signature) {
+    const contract = new ethers.Contract(address, [`function ${signature}`], ethers.provider);
+    const name = signature.split('(')[0];
+    try {
+      return await contract[name]();
+    } catch (error) {
+      failures.push(`${label} ${address}: ${name}() failed: ${error.shortMessage ?? error.message}`);
+      return undefined;
+    }
+  }
+  function fail(state) {
+    throw Object.assign(new Error(`precondition failed:\n  ${failures.join('\n  ')}\n` +
+                                  `read: ${JSON.stringify(plain(state), null, 2)}`), { preconditions: state });
+  }
+
+  for (const [name, address] of [['NEW_TOKEN', config.newToken], ['SESH_SWAP', config.swap]])
+    if ((await ethers.provider.getCode(address)) === '0x') failures.push(`${name} ${address} is not a contract on this network`);
+
+  const sesh = await read('the rewards proxy', config.rewardsProxy, 'designatedToken() view returns (address)');
+  const poolProxy = await read('the rewards proxy', config.rewardsProxy, 'foundationPool() view returns (address)');
+  if (failures.length > 0) fail({});
+  const proxies = { rewards: config.rewardsProxy, pool: poolProxy, factory: config.factoryProxy };
+
+  const factoryRewards = await read('the factory proxy', config.factoryProxy, 'stakingRewardsContract() view returns (address)');
+  if (factoryRewards !== undefined && factoryRewards !== config.rewardsProxy)
+    failures.push(`the factory's stakingRewardsContract is ${factoryRewards}, not the rewards proxy ${config.rewardsProxy}`);
+  const beneficiary = await read('the pool proxy', poolProxy, 'beneficiary() view returns (address)');
+  if (beneficiary !== undefined && beneficiary !== config.rewardsProxy)
+    failures.push(`the pool's beneficiary is ${beneficiary}, not the rewards proxy ${config.rewardsProxy}`);
+  const poolSesh = await read('the pool proxy', poolProxy, 'SESH() view returns (address)');
+  if (poolSesh !== undefined && poolSesh !== sesh)
+    failures.push(`the pool pays out ${poolSesh}, not the rewards contract's SESH ${sesh}`);
+
+  const state = { proxies: {}, sizes: {} };
+  for (const [name, proxy] of Object.entries(proxies)) {
+    let implementation, proxyAdmin;
+    try {
+      implementation = await upgrades.erc1967.getImplementationAddress(proxy);
+      proxyAdmin = await upgrades.erc1967.getAdminAddress(proxy);
+    } catch (error) {
+      failures.push(`the ${name} address ${proxy} is not a proxy: ${error.message}`);
+      continue;
+    }
+    const entry = state.proxies[name] = {
+      proxy, implementation, proxyAdmin,
+      proxyAdminOwner: await read(`the ${name} ProxyAdmin`, proxyAdmin, 'owner() view returns (address)'),
+      proxyAdminVersion: await read(`the ${name} ProxyAdmin`, proxyAdmin, 'UPGRADE_INTERFACE_VERSION() view returns (string)'),
+      owner: await read(`the ${name} proxy`, proxy, 'owner() view returns (address)'),
+      version: await read(`the ${name} proxy`, proxy, 'VERSION() view returns (uint256)'),
+      initializedVersion: await initializedVersion(proxy),
+    };
+    if (expected[name] && implementation !== ethers.getAddress(expected[name]))
+      failures.push(`the ${name} proxy's implementation is ${implementation}, not the expected ${expected[name]}`);
+    if (entry.proxyAdminVersion !== undefined && entry.proxyAdminVersion !== PROXY_ADMIN_INTERFACE_VERSION)
+      failures.push(`the ${name} ProxyAdmin's UPGRADE_INTERFACE_VERSION is ${entry.proxyAdminVersion}, not ${PROXY_ADMIN_INTERFACE_VERSION}`);
+    if (entry.version !== undefined && entry.version !== 1n)
+      failures.push(`the ${name} proxy runs VERSION ${entry.version}, not 1: it has already been upgraded`);
+    if (name !== 'factory' && entry.initializedVersion !== 1n)
+      failures.push(`the ${name} proxy's initialised version is ${entry.initializedVersion}, not 1, so initializeV2 cannot run`);
+  }
+  const owners = [...new Set(Object.values(state.proxies).flatMap((p) => [p.proxyAdminOwner, p.owner]).filter(Boolean))];
+  if (owners.length > 1)
+    failures.push(`the contracts and their ProxyAdmins are owned by ${owners.join(', ')}, not by one owner`);
+
+  const rewardsName = await fullName(config.rewardsContract || REWARDS_NAME);
+  const poolName = await fullName(config.poolContract || POOL_NAME);
+  for (const name of [rewardsName, poolName, FACTORY_NAME,
+                      ...(await linkedLibraryNames(rewardsName)), ...(await linkedLibraryNames(FACTORY_NAME))]) {
+    state.sizes[name] = ((await hre.artifacts.readArtifact(name)).deployedBytecode.length - 2) / 2;
+    if (state.sizes[name] > MAX_CODE_SIZE)
+      failures.push(`${name} is ${state.sizes[name]} bytes, over the ${MAX_CODE_SIZE}-byte limit`);
+  }
+  if (failures.length > 0) fail(state);
+  return { poolProxy, sesh, owner: owners[0], ...state };
+}
+
+/**
+ * Checks the preconditions of the upgrade described by `config` (see checkPreconditions), then
+ * deploys the libraries and the implementations for it, and returns the plan.  `config` holds the
+ * environment settings above, parsed: rewardsProxy, factoryProxy, newToken, requirement,
+ * claimThreshold, poolRate, cutoff, swap, optionally rewardsContract, poolContract and `expected`
+ * ({ rewards, pool, factory }), and optionally the `deployer` signer, by default the network's
+ * first account.  The plan has:
+ *
+ * - `owner`: the owner of every contract and ProxyAdmin, who must execute `transactions`;
+ * - `preconditions`: what checkPreconditions read;
  * - `libraries`: the address of each deployed library, by fully qualified name;
  * - `implementations`: the address of each implementation;
  * - `deployments`: the hash of each deployment transaction, by fully qualified name;
@@ -163,9 +263,7 @@ function plain(value) {
  *   address, its fully qualified name, the libraries it links and its constructor arguments.
  */
 async function prepareUpgrades(config) {
-  for (const [name, address] of [['NEW_TOKEN', config.newToken], ['SESH_SWAP', config.swap]])
-    if ((await ethers.provider.getCode(address)) === '0x')
-      throw new Error(`${name} ${address} is not a contract on this network`);
+  const { poolProxy, sesh, ...preconditions } = await checkPreconditions(config);
 
   const deployer = config.deployer ?? (await ethers.getSigners())[0];
   const rewardsName = await fullName(config.rewardsContract || REWARDS_NAME);
@@ -177,10 +275,6 @@ async function prepareUpgrades(config) {
   const rewardsFactory = await ethers.getContractFactory(rewardsName, { signer: deployer, libraries: rewardsLibraries });
   const poolFactory = await ethers.getContractFactory(poolName, deployer);
   const factoryFactory = await ethers.getContractFactory(FACTORY_NAME, { signer: deployer, libraries: factoryLibraries });
-
-  const rewards = rewardsFactory.attach(config.rewardsProxy);
-  const poolProxy = await rewards.foundationPool();
-  const sesh = await rewards.designatedToken();
 
   // Returns the new implementation's address, recording its deployment transaction; the plugin
   // returns an address instead of a transaction when the implementation is already deployed.
@@ -195,33 +289,33 @@ async function prepareUpgrades(config) {
   const factoryImpl = await prepare(FACTORY_NAME, config.factoryProxy, factoryFactory, LINKED_LIBRARIES);
 
   const { newToken, requirement, claimThreshold, cutoff, poolRate, swap } = config;
-  const poolOwner = await ownerOf(poolProxy);
+  const owner = preconditions.owner;
   const transactions = [
-    await upgradeTx(
+    upgradeTx(
       `ServiceNodeRewards: upgrade to ${rewardsImpl} and initializeV2(${newToken}, ${requirement}, ${claimThreshold}, ${cutoff})`,
-      config.rewardsProxy, rewardsImpl,
+      preconditions.proxies.rewards, owner, rewardsImpl,
       rewardsFactory.interface.encodeFunctionData('initializeV2', [newToken, requirement, claimThreshold, cutoff])),
-    await upgradeTx(
+    upgradeTx(
       `RewardRatePool: upgrade to ${poolImpl} and initializeV2()`,
-      poolProxy, poolImpl, poolFactory.interface.encodeFunctionData('initializeV2')),
-    await upgradeTx(
+      preconditions.proxies.pool, owner, poolImpl, poolFactory.interface.encodeFunctionData('initializeV2')),
+    upgradeTx(
       `ServiceNodeContributionFactory: upgrade to ${factoryImpl}`,
-      config.factoryProxy, factoryImpl, '0x'),
+      preconditions.proxies.factory, owner, factoryImpl, '0x'),
     {
       description: `RewardRatePool.addCurrency(${newToken}, ${poolRate})`,
-      from: poolOwner,
+      from: owner,
       to: poolProxy,
       data: poolFactory.interface.encodeFunctionData('addCurrency', [newToken, poolRate]),
     },
     {
       description: `RewardRatePool.setPayoutRate(${sesh}, 0)`,
-      from: poolOwner,
+      from: owner,
       to: poolProxy,
       data: poolFactory.interface.encodeFunctionData('setPayoutRate', [sesh, 0]),
     },
     {
       description: `ServiceNodeRewards.setSeshSwap(${swap})`,
-      from: await ownerOf(config.rewardsProxy),
+      from: owner,
       to: config.rewardsProxy,
       data: rewardsFactory.interface.encodeFunctionData('setSeshSwap', [swap]),
     },
@@ -236,7 +330,8 @@ async function prepareUpgrades(config) {
   ];
 
   return {
-    owner: transactions[0].from,
+    owner,
+    preconditions,
     libraries: { ...rewardsLibraries, ...factoryLibraries },
     implementations: { rewards: rewardsImpl, pool: poolImpl, factory: factoryImpl },
     deployments,
@@ -518,17 +613,16 @@ async function prefetchForkState(config, recipients, { remote, block, provider, 
 
 /**
  * Rehearses the whole upgrade described by `config` (as for `prepareUpgrades`, without
- * `deployer`) on the in-process network, which in a real dry run is a fork of the target network,
+ * `deployer`; its `swap` may be "mock", to deploy a MockTokenSwap) on the in-process network, which in a real dry run is a fork of the target network,
  * and returns a report of the preconditions, the gas used and the checks made.  Throws, listing
  * every difference, if a precondition or a check fails.
  *
- * Options: `recipients` whose reward records must survive; `expected`, the implementations
- * `{ rewards, pool, factory }` that the proxies must run now; `deployer`, the account to deploy
+ * Options: `recipients` whose reward records must survive; `deployer`, the account to deploy
  * from, by default a newly generated key, which must have no balance and no transactions;
  * `afterExecute`, called after the owners' transactions and before the checks (for tests); and
  * `log` for progress.
  */
-async function rehearseUpgrade(config, { recipients = [], expected = {}, deployer, afterExecute, log = console.log } = {}) {
+async function rehearseUpgrade(config, { recipients = [], deployer, afterExecute, log = console.log } = {}) {
   if (network.name !== 'hardhat') throw new Error('the rehearsal runs only on the in-process hardhat network');
   const manifest = await checkManifestIsolation();
   log(`upgrades plugin manifest: ${manifest.file}${manifest.reads ? `, reading ${manifest.reads}` : ''}`);
@@ -553,36 +647,10 @@ async function rehearseUpgrade(config, { recipients = [], expected = {}, deploye
     log(`SESH_SWAP: using a MockTokenSwap deployed on the fork at ${config.swap}, in place of a real swap`);
   }
 
-  // Preconditions
-  const failures = [];
-  const poolProxy = await oldRewards.foundationPool();
-  const proxies = { rewards: config.rewardsProxy, pool: poolProxy, factory: config.factoryProxy };
-  const factoryRewards = await new ethers.Contract(config.factoryProxy, OLD_FACTORY_ABI, ethers.provider).stakingRewardsContract();
-  if (factoryRewards !== config.rewardsProxy)
-    failures.push(`the factory's stakingRewardsContract is ${factoryRewards}, not the rewards proxy ${config.rewardsProxy}`);
-  const preconditions = {};
-  for (const [name, proxy] of Object.entries(proxies)) {
-    const implementation = await upgrades.erc1967.getImplementationAddress(proxy);
-    const adminAddress = await upgrades.erc1967.getAdminAddress(proxy);
-    const admin = new ethers.Contract(adminAddress, PROXY_ADMIN, ethers.provider);
-    const version = await admin.UPGRADE_INTERFACE_VERSION();
-    preconditions[name] = {
-      proxy, implementation, proxyAdmin: adminAddress, proxyAdminOwner: await admin.owner(),
-      proxyAdminVersion: version, owner: await ownerOf(proxy),
-    };
-    if (expected[name] && implementation !== ethers.getAddress(expected[name]))
-      failures.push(`the ${name} proxy's implementation is ${implementation}, not the expected ${expected[name]}`);
-    if (version !== PROXY_ADMIN_INTERFACE_VERSION)
-      failures.push(`the ${name} ProxyAdmin's UPGRADE_INTERFACE_VERSION is ${version}, not ${PROXY_ADMIN_INTERFACE_VERSION}`);
-  }
-  const sizes = {};
-  for (const name of [rewardsName, poolName, FACTORY_NAME,
-                      ...(await linkedLibraryNames(rewardsName)), ...(await linkedLibraryNames(FACTORY_NAME))]) {
-    sizes[name] = ((await hre.artifacts.readArtifact(name)).deployedBytecode.length - 2) / 2;
-    if (sizes[name] > MAX_CODE_SIZE) failures.push(`${name} is ${sizes[name]} bytes, over the ${MAX_CODE_SIZE}-byte limit`);
-  }
-  log(`preconditions: ${JSON.stringify({ proxies: preconditions, sizes }, null, 2)}`);
-  if (failures.length > 0) throw new Error(`precondition failed:\n  ${failures.join('\n  ')}`);
+  // prepareUpgrades checks the preconditions again, before it deploys anything; they are checked
+  // here as well so that a failure stops the rehearsal before its long snapshot.
+  const { poolProxy, proxies: preconditions, sizes } = await checkPreconditions(config);
+  log(`preconditions: ${JSON.stringify(plain({ proxies: preconditions, sizes }), null, 2)}`);
 
   const before = await snapshot({ rewardsProxy: config.rewardsProxy, poolProxy, factoryProxy: config.factoryProxy,
                                   newToken: config.newToken }, recipients);
@@ -618,7 +686,7 @@ async function rehearseUpgrade(config, { recipients = [], expected = {}, deploye
   const pool = await ethers.getContractAt(poolName, poolProxy);
   const factory = await ethers.getContractAt(FACTORY_NAME, config.factoryProxy);
 
-  for (const [name, proxy] of Object.entries(proxies))
+  for (const [name, { proxy }] of Object.entries(preconditions))
     check(`${name} implementation`, await upgrades.erc1967.getImplementationAddress(proxy), plan.implementations[name]);
 
   for (const name of KEPT_REWARDS_SETTINGS) check(`rewards ${name}`, await rewards[name](), before.rewards[name]);
@@ -725,6 +793,11 @@ async function readConfig() {
     swap: process.env.DRY_RUN === '1' && process.env.SESH_SWAP === 'mock' ? 'mock' : ethers.getAddress(env('SESH_SWAP')),
     rewardsContract: process.env.REWARDS_CONTRACT,
     poolContract: process.env.POOL_CONTRACT,
+    expected: {
+      rewards: process.env.EXPECTED_REWARDS_IMPLEMENTATION,
+      pool: process.env.EXPECTED_POOL_IMPLEMENTATION,
+      factory: process.env.EXPECTED_FACTORY_IMPLEMENTATION,
+    },
   };
 }
 
@@ -734,11 +807,6 @@ async function dryRun() {
   const keys = PRIVATE_KEY_VARIABLES.filter((name) => process.env[name]);
   if (keys.length > 0) throw new Error(`DRY_RUN=1 refuses to run while ${keys.join(', ')} ${keys.length > 1 ? 'are' : 'is'} set`);
   const config = await readConfig();
-  const expected = {
-    rewards: process.env.EXPECTED_REWARDS_IMPLEMENTATION,
-    pool: process.env.EXPECTED_POOL_IMPLEMENTATION,
-    factory: process.env.EXPECTED_FACTORY_IMPLEMENTATION,
-  };
   const recipients = (process.env.RECIPIENTS || '').split(',').filter(Boolean).map((a) => ethers.getAddress(a));
   console.log(`dry run on a fork of chain ${(await ethers.provider.getNetwork()).chainId} at block ${network.config.forking.blockNumber}`);
   await prefetchForkState(config, recipients, {
@@ -748,7 +816,7 @@ async function dryRun() {
   });
   let report;
   try {
-    report = await rehearseUpgrade(config, { recipients, expected });
+    report = await rehearseUpgrade(config, { recipients });
   } catch (error) {
     if (error.report) console.log(JSON.stringify(plain(error.report), null, 2));
     throw error;
@@ -761,7 +829,7 @@ async function main() {
   if (process.env.DRY_RUN === '1') return dryRun();
   const plan = await prepareUpgrades(await readConfig());
   const { verifications, ...printed } = plan;
-  console.log(JSON.stringify(printed, null, 2));
+  console.log(JSON.stringify(plain(printed), null, 2));
 
   if (process.env.SKIP_VERIFY === '1') {
     console.error('SKIP_VERIFY=1: nothing was verified on the explorer.');
@@ -783,5 +851,5 @@ if (require.main === module) {
   });
 }
 
-module.exports = { prepareUpgrades, verifyAll, rehearseUpgrade, checkManifestIsolation, prefetchForkState, OLD_REWARDS_ABI,
+module.exports = { checkPreconditions, prepareUpgrades, verifyAll, rehearseUpgrade, checkManifestIsolation, prefetchForkState, OLD_REWARDS_ABI,
                    OLD_POOL_ABI, OLD_FACTORY_ABI };
