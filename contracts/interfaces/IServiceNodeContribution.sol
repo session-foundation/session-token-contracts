@@ -52,8 +52,8 @@ interface IServiceNodeContribution {
     event UpdateReservedContributors    (IServiceNodeRewards.ReservedContributor[] newReservedContributors);
     event Reset                         ();
     /// @notice Finalizing refunded every contributor instead, because the rewards contract won't
-    /// register the node (see `NotGrandfathered`). `Reset` follows: this tells the refund apart
-    /// from an operator's reset.
+    /// register the node (see `NotGrandfathered`). `Reset` follows: this event tells the refund
+    /// apart from a reset by the admin or by the operator's withdrawal.
     event RefundedNotGrandfathered      (uint256 ed25519Pubkey);
 
     //////////////////////////////////////////////////////////////
@@ -210,9 +210,10 @@ interface IServiceNodeContribution {
     function updateBeneficiary(address newBeneficiary) external;
 
     /// @notice Contribute funds to the contract for the node run by
-    /// `operator`. The `amount` of SESH token must be at least the
-    /// `minimumContribution` or their amount specified in their reserved
-    /// contribution (if applicable) otherwise the contribution is reverted.
+    /// `operator`. The `amount` of `TOKEN` (SESH, or FOLD for a contract that
+    /// stakes FOLD) must be at least the `minimumContribution` or their amount
+    /// specified in their reserved contribution (if applicable) otherwise the
+    /// contribution is reverted.
     ///
     /// Node registration parameters must be assigned prior to the operator
     /// contribution or alternatively after `reset` is invoked.
@@ -222,7 +223,7 @@ interface IServiceNodeContribution {
     /// The minimum an operator can contribute is 25% of the staking requirement
     /// regardless of having a reservation or not.
     ///
-    /// @param amount The amount of SESH token to contribute to the contract.
+    /// @param amount The amount of `TOKEN` to contribute to the contract.
     /// @param beneficiary Optionally specify a beneficiary where rewards will
     /// be paid out to. You may set this to `address(0)` to omit this field and
     /// use the default behaviour which does one of two things,
@@ -318,8 +319,8 @@ interface IServiceNodeContribution {
     /// and every contributor is refunded.
     ///
     /// After finalization, the registration is transferred to the
-    /// `stakingRewardsContract` and withdrawal by or the operator contributors
-    /// must be done through that contract.
+    /// `stakingRewardsContract`, and the operator and the contributors can
+    /// only leave through that contract.
     function withdrawContribution() external;
 
     //////////////////////////////////////////////////////////////

@@ -529,8 +529,9 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     /// @param recipientAddress Address of the recipient to update.
     /// @param recipientRewards Amount of rewards the recipient is allowed to
     /// claim.
-    /// @param blsSignature 128 byte BLS proof of possession signature, signed
-    /// over the tag, `recipientAddress` and `recipientRewards`.
+    /// @param blsSignature 128 byte BN254 aggregate signature from the
+    /// network of `rewardTag`, `recipientAddress` and `recipientRewards`,
+    /// hashed to G2 under `hashToG2Tag`.
     /// @param ids Array of service node IDs that didn't sign the signature
     /// and are to be excluded from verification.
     function updateRewardsBalance(
@@ -680,23 +681,32 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
 
     /// MANAGING BLS PUBLIC KEY LIST
     /// This section contains all the functions necessary to add and exit
-    /// service nodes from the service nodes linked list. The regular process
-    /// for a new user is to call `addBLSPublicKey` with the details of their
-    /// service node. The smart contract will do some verification over the bls
-    /// key, take a staked amount of SENT tokens, and then add this node to
-    /// its internal public key list. Keys that are in this list will be able to
-    /// participate in BLS signing events going forward (such as allowing the
-    /// withdrawal of funds and exit of other BLS keys)
+    /// service nodes from the service nodes linked list.  A node is registered
+    /// with the details of the service node and a proof of possession of its
+    /// BLS key.  Before the switch to BLS12-381 signatures the only way to
+    /// register is `addBLSPublicKey`, with a BN254 key, staking SESH.  After the
+    /// switch a node is registered with a BLS12-381 key through
+    /// `addBLSPublicKeySESH`, staking `stakingRequirement` of SESH, or
+    /// `addBLSPublicKeyFOLD`, staking `foldStakingRequirement` of `foldToken`;
+    /// once `foldToken` is set, only grandfathered nodes can stake SESH.  The
+    /// contract checks the proof of possession, takes the stake from the
+    /// caller and adds the node to its list.  The keys of the nodes in the list
+    /// make up the aggregate key that the network's signatures (reward
+    /// balances, exits and liquidations) are checked against.
     ///
-    /// To leave the network and get the staked amount back the user should
-    /// first initate the exit of their key by calling
-    /// `initiateExitBLSPublicKey` this function simply notifys the network
-    /// and begins a timer of 15 days which the user must wait before they can
-    /// exit. Once the 15 days has passed the network will then provide a bls
-    /// signature so the user can call `exitBLSPublicKeyWithSignature` which
-    /// will exit their public key from the linked list. Once this occurs the
-    /// network will then allow the user to claim their stake back via the
-    /// `updateRewards` and `claimRewards` functions.
+    /// To leave the network, a contributor of the node first calls
+    /// `initiateExitBLSPublicKey`, which only tells the network that the node
+    /// wishes to leave.  Once the network has let the node leave, it provides
+    /// an aggregate signature with which anyone can call
+    /// `exitBLSPublicKeyWithSignature` to remove the node from the list; the
+    /// contract does not set how long that takes.  If 30 days
+    /// (`MAX_SERVICE_NODE_EXIT_WAIT_TIME`) pass after the request without the
+    /// node being removed, anyone can remove it without a signature with
+    /// `exitBLSPublicKeyAfterWaitTime`.  The contract does not pay out the
+    /// stake when the node is removed: the network credits the returned stake
+    /// to the contributors' rewards balances, which they update with
+    /// `updateRewardsBalance` (before the switch, SESH only) or
+    /// `updateRewardsBalances` (after it) and then claim with `claimRewards`.
 
     /// @notice Adds a BLS public key to the list of service nodes. Requires
     /// a proof of possession BLS signature to prove user controls the public
