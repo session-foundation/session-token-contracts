@@ -21,7 +21,7 @@ async function main () {
 
   const sn_rewards_factory = await linkedFactory('contracts/ServiceNodeRewards.sol:ServiceNodeRewards');
   console.log('Upgrading SN rewards proxy...');
-  // SESH only: no new token yet
+  // SESH only: no FOLD yet
   serviceNodeRewards = await upgrades.upgradeProxy('0x3433798131A72d99C5779E2B4998B17039941F7b', sn_rewards_factory, {
       ...LINKED_LIBRARIES,
       call: { fn: 'initializeV2', args: [ethers.ZeroAddress, 0, 0, 0] },

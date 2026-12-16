@@ -18,7 +18,7 @@ import "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 
 /// @title Service Node Rewards Contract
 /// @notice This contract manages the rewards and public keys for service nodes.
-/// Stakes are in `designatedToken` (SESH) or, once it is set, `newToken`.  Rewards are paid in every
+/// Stakes are in `designatedToken` (SESH) or, once it is set, `foldToken`.  Rewards are paid in every
 /// token the pool pays out.
 ///
 /// The contract starts out verifying BN254 signatures from the network.  To move the network to
@@ -151,26 +151,26 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         __Pausable_init();
     }
 
-    /// @notice Adds `newToken_`, which new nodes stake, next to SESH.  Existing stakes and balances
+    /// @notice Adds `foldToken_`, which new nodes stake, next to SESH.  Existing stakes and balances
     /// stay in SESH.  Only runs inside `ProxyAdmin.upgradeAndCall`.
     ///
-    /// @param newToken_ The token new nodes stake
-    /// @param newTokenStakingRequirement_ The staking requirement in `newToken_`
-    /// @param newTokenClaimThreshold_ The most `newToken_` that can be claimed per `claimCycle`
+    /// @param foldToken_ FOLD, the token new nodes stake
+    /// @param foldStakingRequirement_ The staking requirement in `foldToken_`
+    /// @param foldClaimThreshold_ The most `foldToken_` that can be claimed per `claimCycle`
     /// @param grandfatherCutoff_ Nodes registered before this time may keep re-staking SESH
     function initializeV2(
-        IERC20 newToken_,
-        uint256 newTokenStakingRequirement_,
-        uint256 newTokenClaimThreshold_,
+        IERC20 foldToken_,
+        uint256 foldStakingRequirement_,
+        uint256 foldClaimThreshold_,
         uint256 grandfatherCutoff_
     ) external reinitializer(2) {
         if (msg.sender != ERC1967Utils.getAdmin())
             revert InvalidInitialization();
-        newToken                     = newToken_;
-        newTokenStakingRequirement   = newTokenStakingRequirement_;
-        claimLimits[newToken_].limit = newTokenClaimThreshold_;
-        grandfatherCutoff            = grandfatherCutoff_;
-        grandfatherWindow            = 21 days;
+        foldToken                     = foldToken_;
+        foldStakingRequirement        = foldStakingRequirement_;
+        claimLimits[foldToken_].limit = foldClaimThreshold_;
+        grandfatherCutoff             = grandfatherCutoff_;
+        grandfatherWindow             = 21 days;
 
         // NOTE: Only a proxy first deployed as v1 has a SESH claim limit and claims there to carry over
         if (_v1ClaimThreshold != 0)
@@ -261,11 +261,11 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     // The variables below were added after the contract was deployed, and so must stay after all of
     // the variables above.  Like those, they are mirrored by `ServiceNodeRewardsLib.RewardsStorage`.
 
-    // The token new nodes stake, and its staking requirement.  Nodes registered before it was set
-    // stay staked in SESH.
-    IERC20  public newToken;
-    uint256 public newTokenStakingRequirement;
-    mapping(uint64 serviceNodeID => bool) public stakedInNewToken;
+    // FOLD, the token new nodes stake, and its staking requirement.  Nodes registered before it was
+    // set stay staked in SESH.
+    IERC20  public foldToken;
+    uint256 public foldStakingRequirement;
+    mapping(uint64 serviceNodeID => bool) public stakedInFold;
 
     // The tokens held for active stakes, which claims can't pay out
     mapping(IERC20 token => uint256 amount) public totalStaked;
@@ -283,7 +283,7 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     // When a claim last called the pool's `payoutReleased`
     uint256 public lastPoolReleaseTrigger;
 
-    // Once `newToken` is set, only grandfathered nodes stake SESH: nodes registered before
+    // Once `foldToken` is set, only grandfathered nodes stake SESH: nodes registered before
     // `grandfatherCutoff`, which may re-register within `grandfatherWindow` of leaving with the same
     // operator beneficiary.
     uint256 public grandfatherCutoff;
@@ -298,7 +298,7 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     }
     mapping(uint256 ed25519Pubkey => Grandfathered) public grandfathered;
 
-    // Turns a legacy SESH node's liquidation penalty into `newToken`
+    // Turns a legacy SESH node's liquidation penalty into `foldToken`
     ITokenSwap public seshSwap;
 
     /// @notice Whether the contract has switched from BN254 to BLS12-381 signatures; see
@@ -345,7 +345,7 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     );
     event ServiceNodeExitRequest(uint64 indexed serviceNodeID, address initiator, BN256G1.G1Point pubkey);
     event StakingRequirementUpdated(uint256 newRequirement);
-    event NewTokenStakingRequirementUpdated(uint256 newRequirement);
+    event FoldStakingRequirementUpdated(uint256 newRequirement);
     event SignatureExpiryUpdated(uint256 newExpiry);
     event GrandfatherWindowUpdated(uint256 newWindow);
     event SeshSwapUpdated(ITokenSwap swap);
@@ -355,7 +355,7 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     /// @param serviceNodeID The ID allocated to the node.
     /// @param initiator The address that registered the node: the operator of a solo node, or the
     /// contribution contract of a multi-contributor node.
-    /// @param token The token the node is staked in: `designatedToken` or `newToken`.
+    /// @param token The token the node is staked in: `designatedToken` or `foldToken`.
     /// @param pubkey The node's 96-byte BLS12-381 public key, X || Y.
     /// @param serviceNode The node's Ed25519 public key, fee and Ed25519 signature.  The signature
     /// is the "v2" signature, of the Ed25519 public key followed by `pubkey`.
@@ -717,8 +717,8 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     /// as a solo node with the beneficiary set to the current interacting
     /// wallet.
     ///
-    /// Once `newToken` is set, only grandfathered nodes can stake SESH.  A node can only stake
-    /// `newToken` with a BLS12-381 key, after the switch to BLS12-381 signatures.
+    /// Once `foldToken` is set, only grandfathered nodes can stake SESH.  A node can only stake
+    /// `foldToken` with a BLS12-381 key, after the switch to BLS12-381 signatures.
     function addBLSPublicKey(
         BN256G1.G1Point memory blsPubkey,
         BLSSignatureParams memory blsSignature,
@@ -774,8 +774,9 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
     /// @param contributors Optional array of contributors for
     /// multi-contribution nodes, as for the BN254 `addBLSPublicKey`.
     ///
-    /// Once `newToken` is set, only grandfathered nodes can stake SESH.
-    function addBLSPublicKey(
+    /// The node stakes `stakingRequirement` of SESH.  Once `foldToken` is set, only grandfathered
+    /// nodes can stake SESH.
+    function addBLSPublicKeySESH(
         bytes32[3] calldata blsPubkey,
         bytes32[6] calldata blsSignature,
         ServiceNodeParams memory serviceNodeParams,
@@ -784,9 +785,8 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         _addBLS381PublicKey(blsPubkey, blsSignature, serviceNodeParams, contributors, false);
     }
 
-    /// @notice As the BLS12-381 `addBLSPublicKey`, staking `newTokenStakingRequirement` of
-    /// `newToken`.
-    function addBLSPublicKeyNewToken(
+    /// @notice As `addBLSPublicKeySESH`, staking `foldStakingRequirement` of `foldToken`.
+    function addBLSPublicKeyFOLD(
         bytes32[3] calldata blsPubkey,
         bytes32[6] calldata blsSignature,
         ServiceNodeParams memory serviceNodeParams,
@@ -800,12 +800,12 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         bytes32[6] calldata blsSignature,
         ServiceNodeParams memory serviceNodeParams,
         Contributor[] memory contributors,
-        bool inNewToken
+        bool inFold
     ) private {
         Contributor[] memory stakers =
-            ServiceNodeRewardsLib.checkRegistration(serviceNodeParams, contributors, inNewToken);
+            ServiceNodeRewardsLib.checkRegistration(serviceNodeParams, contributors, inFold);
         _validateBLS381ProofOfPossession(blsPubkey, blsSignature, stakers[0].staker.addr, serviceNodeParams.serviceNodePubkey);
-        ServiceNodeRewardsLib.addBLS381Node(blsPubkey, serviceNodeParams, stakers, inNewToken);
+        ServiceNodeRewardsLib.addBLS381Node(blsPubkey, serviceNodeParams, stakers, inFold);
     }
 
     /// @dev This is internal to allow overriding in tests to bypass the BLS check.
@@ -838,7 +838,7 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
 
     /// @notice Reverts unless `blsSignature` is a valid BLS12-381 proof of
     /// possession of `blsPubkey` for a registration with operator `caller` and
-    /// Ed25519 public key `serviceNodePubkey`, as `addBLSPublicKey` requires.
+    /// Ed25519 public key `serviceNodePubkey`, as `addBLSPublicKeySESH` and `addBLSPublicKeyFOLD` require.
     /// Only available after the switch to BLS12-381 signatures.
     function validateProofOfPossession(
         bytes32[3] calldata blsPubkey,
@@ -1244,7 +1244,7 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
 
     /// @notice Pause will prevent BLS keys from being added, exited or
     /// liquidated, and rewards balances from being updated with a network
-    /// signature (`addBLSPublicKey`, `addBLSPublicKeyNewToken`,
+    /// signature (`addBLSPublicKey`, `addBLSPublicKeySESH`, `addBLSPublicKeyFOLD`,
     /// `initiateExitBLSPublicKey`, `exitBLSPublicKeyWithSignature`,
     /// `exitBLSPublicKeyAfterWaitTime`, `liquidateBLSPublicKeyWithSignature`,
     /// `updateRewardsBalance` and `updateRewardsBalances`).
@@ -1269,13 +1269,13 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         emit StakingRequirementUpdated(newRequirement);
     }
 
-    /// @notice Setter function for the `newToken` staking requirement, only callable by owner
+    /// @notice Setter function for the `foldToken` staking requirement, only callable by owner
     /// @param newRequirement the value being changed to
-    function setNewTokenStakingRequirement(uint256 newRequirement) public onlyOwner {
+    function setFoldStakingRequirement(uint256 newRequirement) public onlyOwner {
         if (newRequirement <= 0)
             revert PositiveNumberRequirement();
-        newTokenStakingRequirement = newRequirement;
-        emit NewTokenStakingRequirementUpdated(newRequirement);
+        foldStakingRequirement = newRequirement;
+        emit FoldStakingRequirementUpdated(newRequirement);
     }
 
     /// @notice Set how long a grandfathered node may take to re-stake SESH after leaving, only
@@ -1285,7 +1285,7 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         emit GrandfatherWindowUpdated(newWindow);
     }
 
-    /// @notice Set the swap that turns a legacy SESH node's liquidation penalty into `newToken`, only
+    /// @notice Set the swap that turns a legacy SESH node's liquidation penalty into `foldToken`, only
     /// callable by owner.  Until it is set, liquidating a legacy SESH node reverts.
     function setSeshSwap(ITokenSwap swap) external onlyOwner {
         seshSwap = swap;

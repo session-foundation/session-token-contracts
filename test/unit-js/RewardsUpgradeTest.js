@@ -152,7 +152,7 @@ describe("Upgrading the rewards contract from the pre-BLS12-381 implementation",
         const nodesBefore = await rewards.allServiceNodeIDs();
         const aggregateBefore = await rewards.aggregatePubkey();
 
-        // As on mainnet, the upgrade calls initializeV2, here without a new token.
+        // As on mainnet, the upgrade calls initializeV2, here without FOLD.
         rewards = await upgrades.upgradeProxy(rewards, await linkedFactory(REWARDS), {
             ...LINKED_LIBRARIES,
             call: { fn: "initializeV2", args: [ethers.ZeroAddress, 0, 0, 0] },

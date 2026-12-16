@@ -4,8 +4,6 @@ const { linkedFactory, LINKED_LIBRARIES } = require("../../scripts/linking");
 const bn254 = require("./bn254.js");
 const setup = require("./rewardsSetup.js");
 
-// addBLSPublicKey is overloaded with a BLS12-381 version taking the same number of arguments, so
-// ethers needs the full signature.
 const ADD = "addBLSPublicKey((uint256,uint256),(uint256,uint256,uint256,uint256),(uint256,uint256,uint256,uint16),((address,address),uint256)[])";
 
 describe("TestnetServiceNodeRewards Contract Tests", function () {

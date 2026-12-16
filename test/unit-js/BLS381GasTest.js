@@ -4,7 +4,7 @@ const { time } = require("@nomicfoundation/hardhat-network-helpers");
 const bls = require("../../scripts/bls381.js");
 const setup = require("./rewardsSetup.js");
 
-const ADD = "addBLSPublicKey(bytes32[3],bytes32[6],(uint256,uint256,uint256,uint16),((address,address),uint256)[])";
+const ADD = "addBLSPublicKeySESH(bytes32[3],bytes32[6],(uint256,uint256,uint256,uint16),((address,address),uint256)[])";
 const UPDATE = "updateRewardsBalances(address,bytes,bytes32[6],uint64[])";
 const EXIT = "exitBLSPublicKeyWithSignature(uint256,uint256,bytes32[6],uint64[])";
 const LIQUIDATE = "liquidateBLSPublicKeyWithSignature(uint256,uint256,bytes32[6],uint64[])";

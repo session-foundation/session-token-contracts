@@ -9,7 +9,7 @@
 //     not touched, and the deploying account need not own anything.
 //  2. Prints, as JSON, the addresses of the libraries and the implementations, and the transactions
 //     that the owners must then execute, in order, each as the account that must send it, the
-//     address to call and its calldata: the three upgrades, then listing the new token in the
+//     address to call and its calldata: the three upgrades, then listing FOLD in the
 //     pool, stopping SESH's pool payouts, and setting the SESH swap.
 //  3. Verifies the libraries and the implementations on the network's block explorer.  A failed
 //     verification does not stop the others; each failure is reported at the end with what is
@@ -47,12 +47,12 @@
 // Environment:
 //   SN_REWARDS                     the ServiceNodeRewards proxy
 //   FACTORY                        the ServiceNodeContributionFactory proxy
-//   NEW_TOKEN                      the token new nodes stake
-//   NEW_TOKEN_STAKING_REQUIREMENT  its staking requirement, in atomic units
-//   NEW_TOKEN_CLAIM_THRESHOLD      the most of it claimable per claim cycle, in atomic units
-//   NEW_TOKEN_POOL_RATE            its pool payout rate (see RewardRatePool.Currency)
+//   FOLD_TOKEN                      the token new nodes stake
+//   FOLD_STAKING_REQUIREMENT  its staking requirement, in atomic units
+//   FOLD_CLAIM_THRESHOLD      the most of it claimable per claim cycle, in atomic units
+//   FOLD_POOL_RATE            its pool payout rate (see RewardRatePool.Currency)
 //   GRANDFATHER_CUTOFF             unix time before which registered nodes may re-stake SESH
-//   SESH_SWAP                      the swap that turns a SESH liquidation penalty into the new token;
+//   SESH_SWAP                      the swap that turns a SESH liquidation penalty into FOLD;
 //                                  in a dry run, "mock" deploys a MockTokenSwap on the fork instead
 //   REWARDS_CONTRACT, POOL_CONTRACT  optional contract names to deploy, for networks that run the
 //                                  Testnet variants (default ServiceNodeRewards, RewardRatePool)
@@ -152,7 +152,7 @@ function plain(value) {
  * owner of every contract and ProxyAdmin, each proxy's implementation, ProxyAdmin and owners, and
  * the sizes of the new contracts.  Throws, listing every failure and what was read, if:
  *
- * - the new token or the swap is not a contract;
+ * - FOLD or the swap is not a contract;
  * - an address is not the contract that it should be: the factory's rewards contract must be the
  *   rewards proxy, and the rewards contract's pool must pay out to it in SESH;
  * - a proxy does not run the implementation in `config.expected` ({ rewards, pool, factory }),
@@ -184,7 +184,7 @@ async function checkPreconditions(config) {
                                   `read: ${JSON.stringify(plain(state), null, 2)}`), { preconditions: state });
   }
 
-  for (const [name, address] of [['NEW_TOKEN', config.newToken], ['SESH_SWAP', config.swap]])
+  for (const [name, address] of [['FOLD_TOKEN', config.foldToken], ['SESH_SWAP', config.swap]])
     if ((await ethers.provider.getCode(address)) === '0x') failures.push(`${name} ${address} is not a contract on this network`);
 
   const sesh = await read('the rewards proxy', config.rewardsProxy, 'designatedToken() view returns (address)');
@@ -248,7 +248,7 @@ async function checkPreconditions(config) {
 /**
  * Checks the preconditions of the upgrade described by `config` (see checkPreconditions), then
  * deploys the libraries and the implementations for it, and returns the plan.  `config` holds the
- * environment settings above, parsed: rewardsProxy, factoryProxy, newToken, requirement,
+ * environment settings above, parsed: rewardsProxy, factoryProxy, foldToken, requirement,
  * claimThreshold, poolRate, cutoff, swap, optionally rewardsContract, poolContract and `expected`
  * ({ rewards, pool, factory }), and optionally the `deployer` signer, by default the network's
  * first account.  The plan has:
@@ -288,13 +288,13 @@ async function prepareUpgrades(config) {
   const poolImpl = await prepare(poolName, poolProxy, poolFactory, {});
   const factoryImpl = await prepare(FACTORY_NAME, config.factoryProxy, factoryFactory, LINKED_LIBRARIES);
 
-  const { newToken, requirement, claimThreshold, cutoff, poolRate, swap } = config;
+  const { foldToken, requirement, claimThreshold, cutoff, poolRate, swap } = config;
   const owner = preconditions.owner;
   const transactions = [
     upgradeTx(
-      `ServiceNodeRewards: upgrade to ${rewardsImpl} and initializeV2(${newToken}, ${requirement}, ${claimThreshold}, ${cutoff})`,
+      `ServiceNodeRewards: upgrade to ${rewardsImpl} and initializeV2(${foldToken}, ${requirement}, ${claimThreshold}, ${cutoff})`,
       preconditions.proxies.rewards, owner, rewardsImpl,
-      rewardsFactory.interface.encodeFunctionData('initializeV2', [newToken, requirement, claimThreshold, cutoff])),
+      rewardsFactory.interface.encodeFunctionData('initializeV2', [foldToken, requirement, claimThreshold, cutoff])),
     upgradeTx(
       `RewardRatePool: upgrade to ${poolImpl} and initializeV2()`,
       preconditions.proxies.pool, owner, poolImpl, poolFactory.interface.encodeFunctionData('initializeV2')),
@@ -302,10 +302,10 @@ async function prepareUpgrades(config) {
       `ServiceNodeContributionFactory: upgrade to ${factoryImpl}`,
       preconditions.proxies.factory, owner, factoryImpl, '0x'),
     {
-      description: `RewardRatePool.addCurrency(${newToken}, ${poolRate})`,
+      description: `RewardRatePool.addCurrency(${foldToken}, ${poolRate})`,
       from: owner,
       to: poolProxy,
-      data: poolFactory.interface.encodeFunctionData('addCurrency', [newToken, poolRate]),
+      data: poolFactory.interface.encodeFunctionData('addCurrency', [foldToken, poolRate]),
     },
     {
       description: `RewardRatePool.setPayoutRate(${sesh}, 0)`,
@@ -459,7 +459,7 @@ async function balanceOf(token, account) {
  * with its Ed25519 and BN254 key mappings, the records of `recipients`, the token balances of the
  * rewards contract and the pool, the pool's settings and payout state, and the factory's settings.
  */
-async function snapshot({ rewardsProxy, poolProxy, factoryProxy, newToken }, recipients) {
+async function snapshot({ rewardsProxy, poolProxy, factoryProxy, foldToken }, recipients) {
   const rewards = new ethers.Contract(rewardsProxy, OLD_REWARDS_ABI, ethers.provider);
   const pool = new ethers.Contract(poolProxy, OLD_POOL_ABI, ethers.provider);
   const factory = new ethers.Contract(factoryProxy, OLD_FACTORY_ABI, ethers.provider);
@@ -484,9 +484,9 @@ async function snapshot({ rewardsProxy, poolProxy, factoryProxy, newToken }, rec
   const sesh = state.rewards.designatedToken;
   state.balances = {
     rewardsSesh: plain(await balanceOf(sesh, rewardsProxy)),
-    rewardsNewToken: plain(await balanceOf(newToken, rewardsProxy)),
+    rewardsFold: plain(await balanceOf(foldToken, rewardsProxy)),
     poolSesh: plain(await balanceOf(sesh, poolProxy)),
-    poolNewToken: plain(await balanceOf(newToken, poolProxy)),
+    poolFold: plain(await balanceOf(foldToken, poolProxy)),
   };
   return state;
 }
@@ -561,13 +561,13 @@ async function prefetchForkState(config, recipients, { remote, block, provider, 
     add(config.rewardsProxy, prefetch.valueSlots(rewardsLayout, nodeType, base), rewardsLayout);
     edSlots.push(base + BigInt(edMember.slot));
     add(config.rewardsProxy, entryOf(rewardsLayout, '_bls381Pubkeys', prefetch.wordKey(id)));
-    add(config.rewardsProxy, entryOf(rewardsLayout, 'stakedInNewToken', prefetch.wordKey(id)));
+    add(config.rewardsProxy, entryOf(rewardsLayout, 'stakedInFold', prefetch.wordKey(id)));
   }
   for (const pubkey of pubkeys)
     add(config.rewardsProxy, entryOf(rewardsLayout, 'serviceNodeIDs', bn254KeyBytes(pubkey)));
   for (const recipient of recipients)
     add(config.rewardsProxy, entryOf(rewardsLayout, 'recipients', prefetch.wordKey(recipient)));
-  for (const token of [sesh, config.newToken]) {
+  for (const token of [sesh, config.foldToken]) {
     add(config.rewardsProxy, entryOf(rewardsLayout, 'claimLimits', prefetch.wordKey(token)));
     add(config.rewardsProxy, entryOf(rewardsLayout, 'totalStaked', prefetch.wordKey(token)));
     add(poolProxy, entryOf(poolLayout, 'currencyInfo', prefetch.wordKey(token)));
@@ -642,7 +642,7 @@ async function rehearseUpgrade(config, { recipients = [], deployer, afterExecute
   const oldRewards = new ethers.Contract(config.rewardsProxy, OLD_REWARDS_ABI, ethers.provider);
   const sesh = await oldRewards.designatedToken();
   if (config.swap === 'mock') {
-    const swap = await (await ethers.getContractFactory('MockTokenSwap', deployer)).deploy(sesh, config.newToken, 1, 1);
+    const swap = await (await ethers.getContractFactory('MockTokenSwap', deployer)).deploy(sesh, config.foldToken, 1, 1);
     config = { ...config, swap: await swap.getAddress() };
     log(`SESH_SWAP: using a MockTokenSwap deployed on the fork at ${config.swap}, in place of a real swap`);
   }
@@ -653,7 +653,7 @@ async function rehearseUpgrade(config, { recipients = [], deployer, afterExecute
   log(`preconditions: ${JSON.stringify(plain({ proxies: preconditions, sizes }), null, 2)}`);
 
   const before = await snapshot({ rewardsProxy: config.rewardsProxy, poolProxy, factoryProxy: config.factoryProxy,
-                                  newToken: config.newToken }, recipients);
+                                  foldToken: config.foldToken }, recipients);
   log(`before: ${Object.keys(before.nodes).length} nodes, rewards contract SESH balance ${before.balances.rewardsSesh}`);
 
   // The deployments and the owners' transactions, as the real run makes them
@@ -700,7 +700,7 @@ async function rehearseUpgrade(config, { recipients = [], deployer, afterExecute
     check(`node ${id} ed25519ToServiceNodeID`, await rewards.ed25519ToServiceNodeID(node.record[9]), node.ed25519ToServiceNodeID);
     check(`node ${id} serviceNodeIDs`, await rewards.serviceNodeIDs(bn254KeyBytes(node.record[3])), node.serviceNodeIDs);
     check(`node ${id} BLS12-381 key`, await rewards.bls381Pubkey(id), ZERO_KEY);
-    check(`node ${id} stakedInNewToken`, await rewards.stakedInNewToken(id), false);
+    check(`node ${id} stakedInFold`, await rewards.stakedInFold(id), false);
     if (differences.length > differencesBefore) nodesDiffering += 1;
     staked += BigInt(node.record[7]);
   }
@@ -711,14 +711,14 @@ async function rehearseUpgrade(config, { recipients = [], deployer, afterExecute
 
   check('rewards VERSION', await rewards.VERSION(), 2n);
   check('rewards initialised version', await initializedVersion(config.rewardsProxy), 2n);
-  check('rewards newToken', await rewards.newToken(), config.newToken);
-  check('rewards newTokenStakingRequirement', await rewards.newTokenStakingRequirement(), config.requirement);
-  check('rewards claimLimits(newToken)', await rewards.claimLimits(config.newToken), [config.claimThreshold, 0n, 0n]);
+  check('rewards foldToken', await rewards.foldToken(), config.foldToken);
+  check('rewards foldStakingRequirement', await rewards.foldStakingRequirement(), config.requirement);
+  check('rewards claimLimits(foldToken)', await rewards.claimLimits(config.foldToken), [config.claimThreshold, 0n, 0n]);
   check('rewards claimLimits(SESH)', await rewards.claimLimits(sesh), BigInt(before.rewards.claimThreshold) === 0n
     ? [0n, 0n, 0n]
     : [before.rewards.claimThreshold, before.rewards.currentClaimCycle, before.rewards.currentClaimTotal]);
   check('rewards totalStaked(SESH), the sum of the nodes\' deposits', await rewards.totalStaked(sesh), staked);
-  check('rewards totalStaked(newToken)', await rewards.totalStaked(config.newToken), 0n);
+  check('rewards totalStaked(foldToken)', await rewards.totalStaked(config.foldToken), 0n);
   check('rewards grandfatherCutoff', await rewards.grandfatherCutoff(), config.cutoff);
   check('rewards grandfatherWindow', await rewards.grandfatherWindow(), GRANDFATHER_WINDOW);
   check('rewards lastPoolReleaseTrigger', await rewards.lastPoolReleaseTrigger(), 0n);
@@ -738,18 +738,18 @@ async function rehearseUpgrade(config, { recipients = [], deployer, afterExecute
   const seshRelease1 = payout(poolSesh, addTime - BigInt(before.pool.lastPaidOutTime), 151n);
   const seshRelease2 = payout(poolSesh - seshRelease1, rateTime - addTime, 151n);
   const seshReleased = seshRelease1 + seshRelease2;
-  const tokenReleased = payout(BigInt(before.balances.poolNewToken), rateTime - addTime, config.poolRate);
+  const tokenReleased = payout(BigInt(before.balances.poolFold), rateTime - addTime, config.poolRate);
   for (const name of KEPT_POOL_SETTINGS) check(`pool ${name}`, await pool[name](), before.pool[name]);
   check('pool VERSION', await pool.VERSION(), 2n);
   check('pool initialised version', await initializedVersion(poolProxy), 2n);
-  check('pool currencies', await pool.currencies(), [sesh, config.newToken]);
+  check('pool currencies', await pool.currencies(), [sesh, config.foldToken]);
   check('pool currencyInfo(SESH)', await pool.currencyInfo(sesh), [0n, BigInt(before.pool.totalPaidOut) + seshReleased, rateTime]);
-  check('pool currencyInfo(newToken)', await pool.currencyInfo(config.newToken), [config.poolRate, tokenReleased, rateTime]);
+  check('pool currencyInfo(foldToken)', await pool.currencyInfo(config.foldToken), [config.poolRate, tokenReleased, rateTime]);
   check('pool SESH balance', await balanceOf(sesh, poolProxy), poolSesh - seshReleased);
-  check('pool new token balance', await balanceOf(config.newToken, poolProxy), BigInt(before.balances.poolNewToken) - tokenReleased);
+  check('pool FOLD balance', await balanceOf(config.foldToken, poolProxy), BigInt(before.balances.poolFold) - tokenReleased);
   check('rewards SESH balance', await balanceOf(sesh, config.rewardsProxy), BigInt(before.balances.rewardsSesh) + seshReleased);
-  check('rewards new token balance', await balanceOf(config.newToken, config.rewardsProxy),
-        BigInt(before.balances.rewardsNewToken) + tokenReleased);
+  check('rewards FOLD balance', await balanceOf(config.foldToken, config.rewardsProxy),
+        BigInt(before.balances.rewardsFold) + tokenReleased);
 
   for (const name of KEPT_FACTORY_SETTINGS) check(`factory ${name}`, await factory[name](), before.factory[name]);
   check('factory VERSION', await factory.VERSION(), 2n);
@@ -765,12 +765,12 @@ async function rehearseUpgrade(config, { recipients = [], deployer, afterExecute
     nodesDiffering,
     balances: {
       before: before.balances,
-      released: { sesh: seshReleased, newToken: tokenReleased },
+      released: { sesh: seshReleased, fold: tokenReleased },
       after: {
         rewardsSesh: await balanceOf(sesh, config.rewardsProxy),
-        rewardsNewToken: await balanceOf(config.newToken, config.rewardsProxy),
+        rewardsFold: await balanceOf(config.foldToken, config.rewardsProxy),
         poolSesh: await balanceOf(sesh, poolProxy),
-        poolNewToken: await balanceOf(config.newToken, poolProxy),
+        poolFold: await balanceOf(config.foldToken, poolProxy),
       },
     },
     checks,
@@ -785,10 +785,10 @@ async function readConfig() {
   return {
     rewardsProxy: ethers.getAddress(env('SN_REWARDS')),
     factoryProxy: ethers.getAddress(env('FACTORY')),
-    newToken: ethers.getAddress(env('NEW_TOKEN')),
-    requirement: BigInt(env('NEW_TOKEN_STAKING_REQUIREMENT')),
-    claimThreshold: BigInt(env('NEW_TOKEN_CLAIM_THRESHOLD')),
-    poolRate: BigInt(env('NEW_TOKEN_POOL_RATE')),
+    foldToken: ethers.getAddress(env('FOLD_TOKEN')),
+    requirement: BigInt(env('FOLD_STAKING_REQUIREMENT')),
+    claimThreshold: BigInt(env('FOLD_CLAIM_THRESHOLD')),
+    poolRate: BigInt(env('FOLD_POOL_RATE')),
     cutoff: BigInt(env('GRANDFATHER_CUTOFF')),
     swap: process.env.DRY_RUN === '1' && process.env.SESH_SWAP === 'mock' ? 'mock' : ethers.getAddress(env('SESH_SWAP')),
     rewardsContract: process.env.REWARDS_CONTRACT,

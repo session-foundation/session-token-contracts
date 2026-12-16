@@ -260,11 +260,11 @@ describe("TokenVestingStaking Contract Tests", function () {
             // the min contribution.
             const node = BLS_NODES[0];
             const tx = await snContribFactory.connect(revoker)
-                                             .deploy(node.bls381Pubkey,
-                                                     node.bls381Sig,
-                                                     node.snParams,
-                                                     /*reserved*/ [],
-                                                     false /*manualFinalize*/);
+                                             .deploySESH(node.bls381Pubkey,
+                                                         node.bls381Sig,
+                                                         node.snParams,
+                                                         /*reserved*/ [],
+                                                         false /*manualFinalize*/);
             const receipt                  = await tx.wait();
             const event                    = getContractEvent(receipt.logs, "NewServiceNodeContributionContractV2");
             const snContribContractAddress = event.args[0];

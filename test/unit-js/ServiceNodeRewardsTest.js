@@ -76,8 +76,6 @@ describe("ServiceNodeRewards Contract Tests", function () {
     // These tests verify that staking requirements get checked if you bypass the multi-contrib
     // helper and submit directly into the rewards contract.
     describe("Direct rewards contract multi-contributor", function () {
-        // addBLSPublicKey is overloaded with a BLS12-381 version taking the same number of
-        // arguments, so ethers needs the full signature.
         const ADD_BN254_PUBLIC_KEY =
             "addBLSPublicKey((uint256,uint256),(uint256,uint256,uint256,uint256),(uint256,uint256,uint256,uint16),((address,address),uint256)[])";
         let submitter;
@@ -178,19 +176,19 @@ describe("ServiceNodeRewards Contract Tests", function () {
 
     });
 
-    describe("New token", function () {
+    describe("FOLD", function () {
         // These tests run with the contract switched to BLS12-381 signatures, because a node can
-        // only stake the new token with a BLS12-381 key.
+        // only stake FOLD with a BLS12-381 key.
         const REWARDS = "contracts/ServiceNodeRewards.sol:ServiceNodeRewards";
         const FACTORY = "contracts/ServiceNodeContributionFactory.sol:ServiceNodeContributionFactory";
         const CONTRIBUTION = "contracts/ServiceNodeContribution.sol:ServiceNodeContribution";
-        const ADD = "addBLSPublicKey(bytes32[3],bytes32[6],(uint256,uint256,uint256,uint16),((address,address),uint256)[])";
-        const ADD_NEW_TOKEN = "addBLSPublicKeyNewToken(bytes32[3],bytes32[6],(uint256,uint256,uint256,uint16),((address,address),uint256)[])";
+        const ADD = "addBLSPublicKeySESH(bytes32[3],bytes32[6],(uint256,uint256,uint256,uint16),((address,address),uint256)[])";
+        const ADD_FOLD = "addBLSPublicKeyFOLD(bytes32[3],bytes32[6],(uint256,uint256,uint256,uint16),((address,address),uint256)[])";
         const EXIT = "exitBLSPublicKeyWithSignature(uint256,uint256,bytes32[6],uint64[])";
         const LIQUIDATE = "liquidateBLSPublicKeyWithSignature(uint256,uint256,bytes32[6],uint64[])";
         const UPDATE = "updateRewardsBalances(address,bytes,bytes32[6],uint64[])";
 
-        const newReq = staking_req * 10n ** 9n / 4n;
+        const foldReq = staking_req * 10n ** 9n / 4n;
         const node1 = setup.testNode(1);
         const node2 = setup.testNode(2);
         const node3 = setup.testNode(3);
@@ -214,8 +212,8 @@ describe("ServiceNodeRewards Contract Tests", function () {
             return bls.signatureWords(bls.sign(active.map((node) => node.bls381Sk), message, dst));
         }
 
-        async function register(signer, node, inNewToken = false) {
-            const tx = await rewards.connect(signer)[inNewToken ? ADD_NEW_TOKEN : ADD](
+        async function register(signer, node, inFold = false) {
+            const tx = await rewards.connect(signer)[inFold ? ADD_FOLD : ADD](
                 keyOf(node), await pop(node, signer.address), snParams(node), []);
             active.push(node);
             return tx;
@@ -239,7 +237,7 @@ describe("ServiceNodeRewards Contract Tests", function () {
             return rewards[UPDATE](recipient, balances, networkSignature(message, bls.REWARDS_DST), []);
         }
 
-        // Deploys a rewards contract with the pool that has not been upgraded to add the new token
+        // Deploys a rewards contract with the pool that has not been upgraded to add FOLD
         async function deployFresh() {
             return upgrades.deployProxy(Rewards, [await mockERC20.getAddress(), await pool.getAddress(), staking_req, 10, 1, 1, 8], LINKED_LIBRARIES);
         }
@@ -252,11 +250,11 @@ describe("ServiceNodeRewards Contract Tests", function () {
         }
 
         // Node 1 is a SESH node registered before the switch to BLS12-381 and the upgrade that
-        // adds the new token
+        // adds FOLD
         beforeEach(async function () {
             [owner, operator, contributor] = await ethers.getSigners();
             chainId = (await ethers.provider.getNetwork()).chainId;
-            token = await MockERC20.deploy("New Token", "NEW", newReq * 100n);
+            token = await MockERC20.deploy("FOLD Token", "FOLD", foldReq * 100n);
             const RewardRatePool = await ethers.getContractFactory("contracts/RewardRatePool.sol:RewardRatePool");
             pool = await upgrades.deployProxy(RewardRatePool, [ethers.ZeroAddress, await mockERC20.getAddress()]);
             Rewards = await linkedFactory(REWARDS);
@@ -270,21 +268,21 @@ describe("ServiceNodeRewards Contract Tests", function () {
 
             const cutoff = await time.latest() + 1;
             rewards = await upgrades.upgradeProxy(rewards, Rewards, { ...LINKED_LIBRARIES, call: { fn: "initializeV2",
-                args: [await token.getAddress(), newReq, newReq * 10n, cutoff] } });
+                args: [await token.getAddress(), foldReq, foldReq * 10n, cutoff] } });
         });
 
-        it("adds the new token only inside an upgrade", async function () {
+        it("adds FOLD only inside an upgrade", async function () {
             const fresh = await deployFresh();
-            await expect(fresh.initializeV2(await token.getAddress(), newReq, 1n, 0))
+            await expect(fresh.initializeV2(await token.getAddress(), foldReq, 1n, 0))
                 .to.be.revertedWithCustomError(fresh, "InvalidInitialization");
             expect(await rewards.totalStaked(await mockERC20.getAddress())).to.equal(staking_req);
         });
 
-        it("registers new nodes in the new token, and SESH nodes only when grandfathered", async function () {
-            await token.approve(await rewards.getAddress(), newReq);
+        it("registers new nodes in FOLD, and SESH nodes only when grandfathered", async function () {
+            await token.approve(await rewards.getAddress(), foldReq);
             await expect(register(owner, node2, true)).to.emit(rewards, "NewServiceNodeV3");
-            expect(await rewards.stakedInNewToken(2)).to.be.true;
-            expect(await rewards.totalStaked(await token.getAddress())).to.equal(newReq);
+            expect(await rewards.stakedInFold(2)).to.be.true;
+            expect(await rewards.totalStaked(await token.getAddress())).to.equal(foldReq);
 
             // Node 1 was registered before the cutoff, so once it leaves it may come back in SESH
             await mockERC20.approve(await rewards.getAddress(), staking_req * 2n);
@@ -315,17 +313,17 @@ describe("ServiceNodeRewards Contract Tests", function () {
         });
 
         it("pays signed balances in every token, each up to its limit and the funds not backing stakes", async function () {
-            const sesh = await mockERC20.getAddress(), newToken = await token.getAddress();
-            const [low, high] = BigInt(sesh) < BigInt(newToken) ? [sesh, newToken] : [newToken, sesh];
+            const sesh = await mockERC20.getAddress(), foldToken = await token.getAddress();
+            const [low, high] = BigInt(sesh) < BigInt(foldToken) ? [sesh, foldToken] : [foldToken, sesh];
             await expect(updateBalances(contributor.address, ethers.concat([pack(high, 1n), pack(low, 1n)])))
                 .to.be.revertedWithCustomError(rewards, "InvalidRewardsList");
             await updateBalances(contributor.address, ethers.concat([pack(low, 100n), pack(high, 100n)]));
             await expect(updateBalances(contributor.address, ethers.concat([pack(low, 100n), pack(high, 99n)])))
                 .to.be.revertedWithCustomError(rewards, "RecipientRewardsTooLow");
-            expect(await rewards.recipientBalances(contributor.address, newToken)).to.deep.equal([100n, 0n]);
+            expect(await rewards.recipientBalances(contributor.address, foldToken)).to.deep.equal([100n, 0n]);
 
-            // 60 of the new token can be claimed per cycle, and all the SESH here backs node 1's stake
-            await rewards.setClaimThreshold(newToken, 60n);
+            // 60 FOLD can be claimed per cycle, and all the SESH here backs node 1's stake
+            await rewards.setClaimThreshold(foldToken, 60n);
             await token.transfer(await rewards.getAddress(), 1000n);
             await rewards.connect(contributor)["claimRewards()"]();
             expect(await token.balanceOf(contributor.address)).to.equal(60n);
@@ -340,21 +338,21 @@ describe("ServiceNodeRewards Contract Tests", function () {
         });
 
         it("releases the pool on a claim at most every 12 hours", async function () {
-            await token.approve(await pool.getAddress(), newReq);
-            await pool.deposit(token, newReq);
+            await token.approve(await pool.getAddress(), foldReq);
+            await pool.deposit(token, foldReq);
             await time.increase(3600);
             await expect(rewards.connect(contributor).claimTokenRewards(await token.getAddress())).to.emit(pool, "FundsReleased");
             await expect(rewards.connect(contributor).claimTokenRewards(await token.getAddress())).not.to.emit(pool, "FundsReleased");
         });
 
-        // Takes 4 SESH for 1 new token
+        // Takes 4 SESH for 1 FOLD
         const deploySwap = async () => (await ethers.getContractFactory("MockTokenSwap"))
             .deploy(await mockERC20.getAddress(), await token.getAddress(), 10n ** 9n, 4n);
 
-        it("swaps a SESH node's liquidation penalty into the new token", async function () {
+        it("swaps a SESH node's liquidation penalty into FOLD", async function () {
             // A requirement off the 4:1, so the SESH slashed follows the swap's rate, not the SESH requirement
-            await rewards.setNewTokenStakingRequirement(newReq * 2n);
-            const penalty = newReq * 2n * 2n / 10n;
+            await rewards.setFoldStakingRequirement(foldReq * 2n);
+            const penalty = foldReq * 2n * 2n / 10n;
             const slashed = penalty * 4n / 10n ** 9n;
             const swap = await deploySwap();
             await token.transfer(await rewards.getAddress(), 1000n);
@@ -379,46 +377,46 @@ describe("ServiceNodeRewards Contract Tests", function () {
         });
 
         it("never pays a SESH node's liquidation from its own funds when the swap pays another token", async function () {
-            const other = await MockERC20.deploy("Other", "OTHER", newReq * 100n);
+            const other = await MockERC20.deploy("Other", "OTHER", foldReq * 100n);
             const swap = await (await ethers.getContractFactory("MockTokenSwap"))
                 .deploy(await mockERC20.getAddress(), await other.getAddress(), 10n ** 9n, 4n);
-            await other.transfer(await swap.getAddress(), newReq);
+            await other.transfer(await swap.getAddress(), foldReq);
             await rewards.setSeshSwap(swap);
-            await token.transfer(await rewards.getAddress(), newReq);
+            await token.transfer(await rewards.getAddress(), foldReq);
             await time.increase(3 * 3600);
             await expect(liquidateNode1()).to.be.reverted;
 
             // Capped, the shares are split from nothing
-            await rewards.setNewTokenStakingRequirement(newReq * 10n);
+            await rewards.setFoldStakingRequirement(foldReq * 10n);
             await expect(liquidateNode1())
                 .to.emit(rewards, "ServiceNodeExitV2").withArgs(1, contributor.address, 0, node1.ed25519, anyValue);
             expect(await token.balanceOf(contributor.address)).to.equal(0n);
-            expect(await token.balanceOf(await rewards.getAddress())).to.equal(newReq);
+            expect(await token.balanceOf(await rewards.getAddress())).to.equal(foldReq);
         });
 
         it("caps a SESH node's swapped penalty at the operator's stake", async function () {
             // A 10x requirement makes the SESH for the penalty (2 of 10 parts of it) exceed node 1's whole stake
-            await rewards.setNewTokenStakingRequirement(newReq * 10n);
+            await rewards.setFoldStakingRequirement(foldReq * 10n);
             const swap = await deploySwap();
             await rewards.setSeshSwap(swap);
-            await token.transfer(await swap.getAddress(), newReq);
+            await token.transfer(await swap.getAddress(), foldReq);
             await time.increase(3 * 3600);
             await expect(liquidateNode1())
                 .to.emit(rewards, "ServiceNodeExitV2").withArgs(1, contributor.address, 0, node1.ed25519, anyValue);
-            expect(await token.balanceOf(contributor.address)).to.equal(newReq / 2n);
-            expect(await token.balanceOf(await pool.getAddress())).to.equal(newReq / 2n);
+            expect(await token.balanceOf(contributor.address)).to.equal(foldReq / 2n);
+            expect(await token.balanceOf(await pool.getAddress())).to.equal(foldReq / 2n);
         });
 
         it("caps the liquidation penalty at the operator's stake", async function () {
             // A 10x requirement makes the penalty (2 of 10 parts of it) exceed node 2's whole stake
-            await token.approve(await rewards.getAddress(), newReq);
+            await token.approve(await rewards.getAddress(), foldReq);
             await register(owner, node2, true);
-            await rewards.setNewTokenStakingRequirement(newReq * 10n);
+            await rewards.setFoldStakingRequirement(foldReq * 10n);
             await time.increase(3 * 3600);
             await expect(remove(contributor, node2, LIQUIDATE, bls.LIQUIDATE_DST))
                 .to.emit(rewards, "ServiceNodeExitV2").withArgs(2, contributor.address, 0, node2.ed25519, anyValue);
-            expect(await token.balanceOf(contributor.address)).to.equal(newReq / 2n);
-            expect(await token.balanceOf(await pool.getAddress())).to.equal(newReq / 2n);
+            expect(await token.balanceOf(contributor.address)).to.equal(foldReq / 2n);
+            expect(await token.balanceOf(await pool.getAddress())).to.equal(foldReq / 2n);
         });
 
         // Deploys a contribution factory for `contract`
@@ -432,28 +430,28 @@ describe("ServiceNodeRewards Contract Tests", function () {
                 getContractEvent((await tx.wait()).logs, "NewServiceNodeContributionContractV2").args[0]);
         }
 
-        it("creates contribution contracts in the new token", async function () {
+        it("creates contribution contracts in FOLD", async function () {
             const factory = await deployFactory();
-            const jar = await jarOf(await factory.connect(operator).deployNewToken(
+            const jar = await jarOf(await factory.connect(operator).deployFOLD(
                 keyOf(node2), await pop(node2, operator.address), snParams(node2), [], false));
             expect(await jar.TOKEN()).to.equal(await token.getAddress());
-            await token.transfer(operator.address, newReq);
-            await token.connect(operator).approve(await jar.getAddress(), newReq);
-            await expect(jar.connect(operator).contributeFunds(newReq, operator.address))
+            await token.transfer(operator.address, foldReq);
+            await token.connect(operator).approve(await jar.getAddress(), foldReq);
+            await expect(jar.connect(operator).contributeFunds(foldReq, operator.address))
                 .to.emit(rewards, "NewServiceNodeV3");
-            expect(await rewards.stakedInNewToken(2)).to.be.true;
+            expect(await rewards.stakedInFold(2)).to.be.true;
         });
 
         it("refuses contributions once the staking requirement has changed", async function () {
             const factory = await deployFactory();
-            const jar = await jarOf(await factory.connect(operator).deployNewToken(
+            const jar = await jarOf(await factory.connect(operator).deployFOLD(
                 keyOf(node2), await pop(node2, operator.address), snParams(node2), [], false));
-            await rewards.setNewTokenStakingRequirement(newReq * 2n);
-            await token.transfer(operator.address, newReq);
-            await token.connect(operator).approve(await jar.getAddress(), newReq);
-            await expect(jar.connect(operator).contributeFunds(newReq, operator.address))
+            await rewards.setFoldStakingRequirement(foldReq * 2n);
+            await token.transfer(operator.address, foldReq);
+            await token.connect(operator).approve(await jar.getAddress(), foldReq);
+            await expect(jar.connect(operator).contributeFunds(foldReq, operator.address))
                 .to.be.revertedWithCustomError(jar, "RewardsContractStakingRequirementChanged")
-                .withArgs(newReq, newReq * 2n);
+                .withArgs(foldReq, foldReq * 2n);
         });
 
         describe("Contribution contracts", function () {
@@ -471,7 +469,7 @@ describe("ServiceNodeRewards Contract Tests", function () {
 
             // A SESH contribution contract, for node 1 unless another node is given
             async function deployJar(signer, manualFinalize = false, node = node1) {
-                return jarOf(await factory.connect(signer).deploy(
+                return jarOf(await factory.connect(signer).deploySESH(
                     keyOf(node), await pop(node, signer.address), snParams(node), [], manualFinalize));
             }
 
@@ -487,25 +485,25 @@ describe("ServiceNodeRewards Contract Tests", function () {
                 await exitNode(node1);
             }
 
-            it("refuses a new token contract until the new token is set", async function () {
+            it("refuses a FOLD contract until FOLD is set", async function () {
                 const fresh = await deployFresh();
                 await switchEmpty(fresh);
                 const freshFactory = await deployFactory(fresh);
-                await expect(freshFactory.connect(operator).deployNewToken(
+                await expect(freshFactory.connect(operator).deployFOLD(
                     keyOf(node2), await pop(node2, operator.address, fresh), snParams(node2), [], false))
-                    .to.be.revertedWithCustomError(Jar, "NewTokenNotSet");
+                    .to.be.revertedWithCustomError(Jar, "FoldTokenNotSet");
 
                 // Without it, SESH takes any node
-                await expect(freshFactory.connect(operator).deploy(
+                await expect(freshFactory.connect(operator).deploySESH(
                     keyOf(node2), await pop(node2, operator.address, fresh), snParams(node2), [], false))
                     .to.emit(freshFactory, "NewServiceNodeContributionContractV2");
             });
 
             it("refuses a SESH contract for a node that isn't grandfathered", async function () {
-                // Node 2 was never staked, then is staked in the new token
+                // Node 2 was never staked, then is staked in FOLD
                 await expect(deployJar(operator, false, node2))
                     .to.be.revertedWithCustomError(Jar, "NotGrandfathered").withArgs(node2.ed25519);
-                await token.approve(await rewards.getAddress(), newReq);
+                await token.approve(await rewards.getAddress(), foldReq);
                 await register(owner, node2, true);
                 await expect(deployJar(operator, false, node2))
                     .to.be.revertedWithCustomError(Jar, "NotGrandfathered").withArgs(node2.ed25519);
@@ -592,18 +590,18 @@ describe("ServiceNodeRewards Contract Tests", function () {
                 expect(await mockERC20.balanceOf(await jar.getAddress())).to.equal(0n);
             });
 
-            it("refunds everyone when the new token is set while a SESH contract fills", async function () {
+            it("refunds everyone when FOLD is set while a SESH contract fills", async function () {
                 const fresh = await deployFresh();
                 await fresh.start();
                 await switchEmpty(fresh);
                 const freshFactory = await deployFactory(fresh);
-                const jar = await jarOf(await freshFactory.connect(operator).deploy(
+                const jar = await jarOf(await freshFactory.connect(operator).deploySESH(
                     keyOf(node2), await pop(node2, operator.address, fresh), snParams(node2), [], false));
                 const before = await mockERC20.balanceOf(operator.address);
                 await contribute(jar, operator, quarter);
 
                 await upgrades.upgradeProxy(fresh, Rewards, { ...LINKED_LIBRARIES, call: { fn: "initializeV2",
-                    args: [await token.getAddress(), newReq, newReq * 10n, await time.latest()] } });
+                    args: [await token.getAddress(), foldReq, foldReq * 10n, await time.latest()] } });
                 const fill = await contribute(jar, contributor, staking_req - quarter);
                 await expect(fill).to.emit(jar, "RefundedNotGrandfathered").withArgs(node2.ed25519);
                 await expect(fill).to.emit(jar, "Reset");

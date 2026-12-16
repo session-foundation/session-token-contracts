@@ -36,8 +36,8 @@ contract MockServiceNodeRewards is Ownable {
         return _maxContributors;
     }
 
-    // SESH only: no new token, so contribution contracts take any node
-    function newToken() external pure returns (IERC20) {
+    // SESH only: no FOLD, so contribution contracts take any node
+    function foldToken() external pure returns (IERC20) {
         return IERC20(address(0));
     }
 
@@ -67,7 +67,7 @@ contract MockServiceNodeRewards is Ownable {
         addServiceNode(contributors);
     }
 
-    function addBLSPublicKey(
+    function addBLSPublicKeySESH(
         bytes32[3] calldata,
         bytes32[6] calldata,
         IServiceNodeRewards.ServiceNodeParams calldata,

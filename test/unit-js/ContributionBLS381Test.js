@@ -23,7 +23,10 @@ describe("Multi-contributor contracts and the switch to BLS12-381", function () 
     let token, rewards, factory, bn256g2;
 
     async function deployContract(factoryContract, contractName, key, sig, node, manualFinalize) {
-        const tx = await factoryContract.connect(operator).deploy(key, sig, [node.ed25519, 5, 6, 0], [], manualFinalize);
+        // The deployed factory creates a contract with `deploy`, and the upgraded one a SESH contract
+        // with `deploySESH`.
+        const create = contractName === LEGACY_CONTRIBUTION ? "deploy" : "deploySESH";
+        const tx = await factoryContract.connect(operator)[create](key, sig, [node.ed25519, 5, 6, 0], [], manualFinalize);
         const receipt = await tx.wait();
         const event = receipt.logs
             .map((log) => factoryContract.interface.parseLog(log))
@@ -147,7 +150,7 @@ describe("Multi-contributor contracts and the switch to BLS12-381", function () 
         it("cannot create a contract before the switch", async function () {
             const node = setup.testNode(10);
             await expect(
-                factory.connect(operator).deploy(bls.pubkeyWords(bls.publicKey(node.bls381Sk)), popFor(node), [node.ed25519, 0, 0, 0], [], false),
+                factory.connect(operator).deploySESH(bls.pubkeyWords(bls.publicKey(node.bls381Sk)), popFor(node), [node.ed25519, 0, 0, 0], [], false),
             ).to.be.revertedWithCustomError(rewards, "BLS381ModeNotActive");
         });
 

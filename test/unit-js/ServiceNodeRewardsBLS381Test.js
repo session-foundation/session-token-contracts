@@ -7,8 +7,9 @@ const setup = require("./rewardsSetup.js");
 const { upgrades } = require("hardhat");
 const { linkedFactory, LINKED_LIBRARIES } = require("../../scripts/linking");
 
-// The BN254 and BLS12-381 versions of these functions take the same number of arguments, so ethers
-// needs the full signature to choose one.
+// The BN254 and BLS12-381 versions of these functions, by their full signatures: most of them are
+// overloads that take the same number of arguments, which ethers can only choose between by the
+// full signature.
 const BN254 = {
     updateRewardsBalance:
         "updateRewardsBalance(address,uint256,(uint256,uint256,uint256,uint256),uint64[])",
@@ -23,7 +24,7 @@ const BN254 = {
 const BLS381 = {
     updateRewardsBalances: "updateRewardsBalances(address,bytes,bytes32[6],uint64[])",
     addBLSPublicKey:
-        "addBLSPublicKey(bytes32[3],bytes32[6],(uint256,uint256,uint256,uint16),((address,address),uint256)[])",
+        "addBLSPublicKeySESH(bytes32[3],bytes32[6],(uint256,uint256,uint256,uint16),((address,address),uint256)[])",
     validateProofOfPossession: "validateProofOfPossession(bytes32[3],bytes32[6],address,uint256)",
     exit: "exitBLSPublicKeyWithSignature(uint256,uint256,bytes32[6],uint64[])",
     liquidate: "liquidateBLSPublicKeyWithSignature(uint256,uint256,bytes32[6],uint64[])",
@@ -878,7 +879,7 @@ describe("ServiceNodeRewards BLS12-381", function () {
 
         describe("after the switch", function () {
             const joiner = setup.testNode(60);
-            const NEW_STAKE = 25_000n * 10n ** 18n;
+            const FOLD_STAKE = 25_000n * 10n ** 18n;
 
             beforeEach(async function () {
                 await setup.loadKeys(rewards, nodes);
@@ -931,14 +932,14 @@ describe("ServiceNodeRewards BLS12-381", function () {
                 await expect(registerWithKeyOf(nodes[3].index)).to.emit(rewards, "NewServiceNodeV3");
             });
 
-            it("rejects staking the new token with a key that another node has", async function () {
-                const newToken = await (await ethers.getContractFactory("MockERC20")).deploy("New Token", "NEW", NEW_STAKE);
+            it("rejects staking FOLD with a key that another node has", async function () {
+                const foldToken = await (await ethers.getContractFactory("MockERC20")).deploy("FOLD Token", "FOLD", FOLD_STAKE);
                 rewards = await upgrades.upgradeProxy(rewards, await linkedFactory("contracts/ServiceNodeRewards.sol:ServiceNodeRewards"), {
                     ...LINKED_LIBRARIES,
-                    call: { fn: "initializeV2", args: [newToken.target, NEW_STAKE, NEW_STAKE, 0] },
+                    call: { fn: "initializeV2", args: [foldToken.target, FOLD_STAKE, FOLD_STAKE, 0] },
                 });
-                await (await newToken.approve(rewardsAddress, NEW_STAKE)).wait();
-                await expect(rewards.addBLSPublicKeyNewToken(...keyAndPop(nodes[1].index), [joiner.ed25519, 0, 0, 0], []))
+                await (await foldToken.approve(rewardsAddress, FOLD_STAKE)).wait();
+                await expect(rewards.addBLSPublicKeyFOLD(...keyAndPop(nodes[1].index), [joiner.ed25519, 0, 0, 0], []))
                     .to.be.revertedWithCustomError(rewards, "BLS381PubkeyAlreadyExists")
                     .withArgs(nodes[1].id);
             });
@@ -947,7 +948,7 @@ describe("ServiceNodeRewards BLS12-381", function () {
                 const factory = await upgrades.deployProxy(
                     await linkedFactory("contracts/ServiceNodeContributionFactory.sol:ServiceNodeContributionFactory"),
                     [rewardsAddress], LINKED_LIBRARIES);
-                const receipt = await (await factory.deploy(...keyAndPop(nodes[1].index), [joiner.ed25519, 0, 0, 0], [], false)).wait();
+                const receipt = await (await factory.deploySESH(...keyAndPop(nodes[1].index), [joiner.ed25519, 0, 0, 0], [], false)).wait();
                 const created = receipt.logs.map((log) => factory.interface.parseLog(log))
                     .find((e) => e && e.name === "NewServiceNodeContributionContractV2");
                 const contract = await ethers.getContractAt("contracts/ServiceNodeContribution.sol:ServiceNodeContribution",

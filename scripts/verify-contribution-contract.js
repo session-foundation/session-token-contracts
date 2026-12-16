@@ -10,10 +10,10 @@
 // The contract is registered for a node with a BLS12-381 key and an Ed25519 key that the script
 // generates and then discards, with valid signatures made as a real node makes them.  The signer
 // is its operator and admin, and nobody ever contributes to it, so the node is never registered.
-// Once the rewards contract has a new token, a SESH contract is refused for a node that is not
+// Once the rewards contract has FOLD, a SESH contract is refused for a node that is not
 // grandfathered, which a newly generated key never is, so the contract is created in the new
 // token.  The script therefore needs a rewards contract that has switched to BLS12-381 signatures
-// and has its new token set.
+// and has FOLD set.
 //
 //   FACTORY=0x... npx hardhat run scripts/verify-contribution-contract.js --network <network>
 //
@@ -40,7 +40,7 @@ const CONTRIBUTION_NAME = "contracts/ServiceNodeContribution.sol:ServiceNodeCont
 // The rewards contract functions that this script reads.
 const REWARDS_ABI = [
     "function bls381Active() view returns (bool)",
-    "function newToken() view returns (address)",
+    "function foldToken() view returns (address)",
     "function maxContributors() view returns (uint256)",
 ];
 
@@ -78,16 +78,16 @@ function makeRegistration(chainId, rewardsAddress, operator) {
 }
 
 /**
- * Creates a contribution contract in the new token through `factory`, from `signer`, for a node
+ * Creates a contribution contract in FOLD through `factory`, from `signer`, for a node
  * with freshly generated keys, and returns:
  *
- * - `call`: the arguments given to the factory's `deployNewToken`;
+ * - `call`: the arguments given to the factory's `deployFOLD`;
  * - `constructorArguments`: the arguments that the factory's deployer library passed to the
  *   contract's constructor, in order, as the explorer needs them for verification;
  * - `address` and `receipt`: the created contract and the transaction, or, with `dryRun`, the
  *   address that the call would create according to a simulation, and no receipt.
  *
- * Throws if the rewards contract has not switched to BLS12-381 signatures or has no new token,
+ * Throws if the rewards contract has not switched to BLS12-381 signatures or has no FOLD,
  * because the factory would then refuse the call.
  */
 async function createContributionContract(factory, signer, { dryRun = false } = {}) {
@@ -96,8 +96,8 @@ async function createContributionContract(factory, signer, { dryRun = false } = 
     const rewards = new ethers.Contract(rewardsAddress, REWARDS_ABI, signer);
     if (!(await rewards.bls381Active()))
         throw new Error(`the rewards contract ${rewardsAddress} has not switched to BLS12-381 signatures`);
-    if ((await rewards.newToken()) === ethers.ZeroAddress)
-        throw new Error(`the rewards contract ${rewardsAddress} has no new token`);
+    if ((await rewards.foldToken()) === ethers.ZeroAddress)
+        throw new Error(`the rewards contract ${rewardsAddress} has no FOLD token`);
 
     const { chainId } = await signer.provider.getNetwork();
     const { key, sig, params } = makeRegistration(chainId, rewardsAddress, operator);
@@ -107,13 +107,13 @@ async function createContributionContract(factory, signer, { dryRun = false } = 
     const constructorArgs = (maxContributors) =>
         [rewardsAddress, maxContributors, key, sig, params, reserved, operator, operator, manualFinalize, true];
 
-    const deployNewToken = factory.connect(signer).deployNewToken;
+    const deployFOLD = factory.connect(signer).deployFOLD;
     if (dryRun) {
-        const address = await deployNewToken.staticCall(...call);
+        const address = await deployFOLD.staticCall(...call);
         return { call, constructorArguments: constructorArgs(await rewards.maxContributors()), address, receipt: null };
     }
 
-    const receipt = await (await deployNewToken(...call)).wait();
+    const receipt = await (await deployFOLD(...call)).wait();
     const factoryAddress = await factory.getAddress();
     const created = receipt.logs
         .filter((log) => log.address === factoryAddress)
@@ -121,9 +121,9 @@ async function createContributionContract(factory, signer, { dryRun = false } = 
         .find((event) => event && event.name === "NewServiceNodeContributionContractV2");
     if (!created) throw new Error(`transaction ${receipt.hash} created no contribution contract`);
     const address = created.args.contributorContract;
-    const newToken = await rewards.newToken();
-    if (created.args.token !== newToken)
-        throw new Error(`the factory created ${address} staking ${created.args.token}, not the new token ${newToken}`);
+    const foldToken = await rewards.foldToken();
+    if (created.args.token !== foldToken)
+        throw new Error(`the factory created ${address} staking ${created.args.token}, not FOLD ${foldToken}`);
 
     // The library passed the rewards contract's maxContributors at the time of the transaction,
     // which the new contract keeps.
@@ -150,7 +150,7 @@ async function main() {
     const contribution = await hre.artifacts.readArtifact(CONTRIBUTION_NAME);
     const encoded = new ethers.Interface(contribution.abi).encodeDeploy(result.constructorArguments);
 
-    console.log(`${dryRun ? "would call" : "called"} deployNewToken(key, sig, params, reserved, manualFinalize) with:`);
+    console.log(`${dryRun ? "would call" : "called"} deployFOLD(key, sig, params, reserved, manualFinalize) with:`);
     console.log(JSON.stringify(printable(result.call), null, 2));
     console.log(`${dryRun ? "would create" : "created"} ${CONTRIBUTION_NAME} at ${result.address}` +
                 (result.receipt ? ` in ${result.receipt.hash}` : ""));

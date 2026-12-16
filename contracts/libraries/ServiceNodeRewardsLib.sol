@@ -68,9 +68,9 @@ library ServiceNodeRewardsLib {
         uint256 _v1CurrentClaimTotal;
         uint256 _v1CurrentClaimCycle;
         mapping(uint256 ed25519Pubkey => uint64 serviceNodeID) ed25519ToServiceNodeID;
-        IERC20 newToken;
-        uint256 newTokenStakingRequirement;
-        mapping(uint64 serviceNodeID => bool) stakedInNewToken;
+        IERC20 foldToken;
+        uint256 foldStakingRequirement;
+        mapping(uint64 serviceNodeID => bool) stakedInFold;
         mapping(IERC20 token => uint256 amount) totalStaked;
         mapping(address recipient => mapping(IERC20 token => IServiceNodeRewards.Recipient)) _tokenRecipients;
         mapping(IERC20 token => ServiceNodeRewards.ClaimLimit) claimLimits;
@@ -161,17 +161,17 @@ library ServiceNodeRewardsLib {
             revert ServiceNodeRewards.BLSPubkeyAlreadyExists(serviceNodeID);
     }
 
-    /// @notice Checks a registration in the SESH lane or, if `inNewToken`, the `newToken` lane, and
+    /// @notice Checks a registration in the SESH lane or, if `inFold`, the `foldToken` lane, and
     /// returns its contributors, which are the caller alone if `contributors` is empty.  Once
-    /// `newToken` is set, a SESH registration uses up the node's grandfathering.  The rewards
+    /// `foldToken` is set, a SESH registration uses up the node's grandfathering.  The rewards
     /// contract calls this before it checks the proof of possession, and then calls
     /// `addBLS381Node`.
     function checkRegistration(
         IServiceNodeRewards.ServiceNodeParams memory serviceNodeParams,
         IServiceNodeRewards.Contributor[] memory contributors,
-        bool inNewToken
+        bool inFold
     ) public returns (IServiceNodeRewards.Contributor[] memory stakers) {
-        stakers = _registration(_storage(), serviceNodeParams, contributors, inNewToken);
+        stakers = _registration(_storage(), serviceNodeParams, contributors, inFold);
     }
 
     /// @notice Adds a node with the BN254 key `blsPubkey`, staked in SESH by the caller for
@@ -191,20 +191,20 @@ library ServiceNodeRewardsLib {
     }
 
     /// @notice Adds a node with the BLS12-381 key `blsPubkey`, staked by the caller in SESH or, if
-    /// `inNewToken`, in `newToken`, for `stakers`, the contributors that `checkRegistration`
+    /// `inFold`, in `foldToken`, for `stakers`, the contributors that `checkRegistration`
     /// returned.  `blsPubkey` must be a valid key in the sense of `BLS12381.isValidPubkey`, which a
     /// successful proof of possession check guarantees.
     function addBLS381Node(
         bytes32[3] calldata blsPubkey,
         IServiceNodeRewards.ServiceNodeParams memory serviceNodeParams,
         IServiceNodeRewards.Contributor[] memory stakers,
-        bool inNewToken
+        bool inFold
     ) public {
         RewardsStorage storage s = _storage();
-        (IERC20 token, uint256 requirement) = _lane(s, inNewToken);
+        (IERC20 token, uint256 requirement) = _lane(s, inFold);
         (uint64 allocID, IServiceNodeRewards.ServiceNode storage sn) =
             _bls381ServiceNodeAdd(s, blsPubkey, serviceNodeParams.serviceNodePubkey);
-        _initRegisteredServiceNode(s, allocID, sn, stakers, token, requirement, inNewToken);
+        _initRegisteredServiceNode(s, allocID, sn, stakers, token, requirement, inFold);
         emit ServiceNodeRewards.NewServiceNodeV3(allocID, msg.sender, address(token), blsPubkey, serviceNodeParams, stakers);
         SafeERC20.safeTransferFrom(token, msg.sender, address(this), requirement);
     }
@@ -265,12 +265,12 @@ library ServiceNodeRewardsLib {
         IServiceNodeRewards.ServiceNode storage node = s._serviceNodes[serviceNodeID];
         uint256 deposit          = node.deposit;
         uint256 operatorStake    = node.contributors[0].stakedAmount;
-        bool inNewToken          = s.stakedInNewToken[serviceNodeID];
-        bool legacy              = _isLegacy(s, inNewToken);
-        // NOTE: Once `newToken` is set every penalty is `newToken`'s.  A legacy SESH node is slashed the
+        bool inFold              = s.stakedInFold[serviceNodeID];
+        bool legacy              = _isLegacy(s, inFold);
+        // NOTE: Once `foldToken` is set every penalty is `foldToken`'s.  A legacy SESH node is slashed the
         // SESH that `seshSwap` turns into it (at the rate it previews for 1e36, rounded up), and that SESH
         // is swapped before paying out.
-        (IERC20 token, uint256 requirement) = _lane(s, inNewToken || legacy);
+        (IERC20 token, uint256 requirement) = _lane(s, inFold || legacy);
         (uint256 liquidatorAmount, uint256 poolAmount) = _penalty(s, requirement);
         uint256 slashed = liquidatorAmount + poolAmount;
         if (legacy)
@@ -283,7 +283,7 @@ library ServiceNodeRewardsLib {
 
         uint256 proceeds = slashed;
         if (legacy && slashed > 0) {
-            // NOTE: Pays out only the rise in the free `newToken` balance, never other funds, so a swap
+            // NOTE: Pays out only the rise in the free `foldToken` balance, never other funds, so a swap
             // paying another token adds nothing to pay out
             uint256 held = freeBalance(s.totalStaked, token);
             SafeERC20.forceApprove(s.designatedToken, address(s.seshSwap), slashed);
@@ -323,9 +323,9 @@ library ServiceNodeRewardsLib {
         RewardsStorage storage s,
         IServiceNodeRewards.ServiceNodeParams memory serviceNodeParams,
         IServiceNodeRewards.Contributor[] memory contributors,
-        bool inNewToken
+        bool inFold
     ) private returns (IServiceNodeRewards.Contributor[] memory) {
-        (, uint256 requirement) = _lane(s, inNewToken);
+        (, uint256 requirement) = _lane(s, inFold);
         uint256 contributorsLength = contributors.length;
         if (requirement == 0)
             revert ServiceNodeRewards.PositiveNumberRequirement();
@@ -353,7 +353,7 @@ library ServiceNodeRewardsLib {
                 IServiceNodeRewards.Staker(/*addr*/ msg.sender, /*beneficiary*/ msg.sender), requirement);
         }
 
-        if (_isLegacy(s, inNewToken))
+        if (_isLegacy(s, inFold))
             _useGrandfathered(s, serviceNodeParams.serviceNodePubkey, contributors[0].staker.beneficiary);
         return contributors;
     }
@@ -366,7 +366,7 @@ library ServiceNodeRewardsLib {
         IServiceNodeRewards.Contributor[] memory contributors,
         IERC20 token,
         uint256 requirement,
-        bool inNewToken
+        bool inFold
     ) private {
         sn.deposit                 = requirement;
         sn.operator                = contributors[0].staker.addr;
@@ -375,8 +375,8 @@ library ServiceNodeRewardsLib {
             sn.contributors.push(contributors[i]);
             unchecked { i += 1; }
         }
-        if (inNewToken)
-            s.stakedInNewToken[serviceNodeID] = true;
+        if (inFold)
+            s.stakedInFold[serviceNodeID] = true;
         s.totalStaked[token] += requirement;
 
         _updateBLSNonSignerThreshold(s);
@@ -389,15 +389,15 @@ library ServiceNodeRewardsLib {
         entry.expiry = STAKED;
     }
 
-    /// @dev A lane's token and staking requirement: SESH, or `newToken`
-    function _lane(RewardsStorage storage s, bool inNewToken) private view returns (IERC20, uint256) {
-        return inNewToken ? (s.newToken, s.newTokenStakingRequirement) : (s.designatedToken, s.stakingRequirement);
+    /// @dev A lane's token and staking requirement: SESH, or `foldToken`
+    function _lane(RewardsStorage storage s, bool inFold) private view returns (IERC20, uint256) {
+        return inFold ? (s.foldToken, s.foldStakingRequirement) : (s.designatedToken, s.stakingRequirement);
     }
 
-    /// @dev Whether a stake in this lane is a legacy SESH stake: once `newToken` is set, SESH only
-    /// takes grandfathered nodes, and liquidations pay out `newToken` instead
-    function _isLegacy(RewardsStorage storage s, bool inNewToken) private view returns (bool) {
-        return !inNewToken && address(s.newToken) != address(0);
+    /// @dev Whether a stake in this lane is a legacy SESH stake: once `foldToken` is set, SESH only
+    /// takes grandfathered nodes, and liquidations pay out `foldToken` instead
+    function _isLegacy(RewardsStorage storage s, bool inFold) private view returns (bool) {
+        return !inFold && address(s.foldToken) != address(0);
     }
 
     /// @dev Removes a node from the list; see `exitNode`.  For a liquidation, the liquidation
@@ -407,14 +407,14 @@ library ServiceNodeRewardsLib {
         IServiceNodeRewards.ServiceNode storage sn = s._serviceNodes[serviceNodeID];
         BN256G1.G1Point memory pubkey   = sn.blsPubkey;
         uint256 ed25519Pubkey           = sn.ed25519Pubkey;
-        bool inNewToken                 = s.stakedInNewToken[serviceNodeID];
-        (IERC20 token, )                = _lane(s, inNewToken);
+        bool inFold                     = s.stakedInFold[serviceNodeID];
+        (IERC20 token, )                = _lane(s, inFold);
         s.totalStaked[token]           -= sn.deposit;
 
-        if (!inNewToken && (sn.addedTimestamp < s.grandfatherCutoff || s.grandfathered[ed25519Pubkey].expiry == STAKED))
+        if (!inFold && (sn.addedTimestamp < s.grandfatherCutoff || s.grandfathered[ed25519Pubkey].expiry == STAKED))
             s.grandfathered[ed25519Pubkey] = ServiceNodeRewards.Grandfathered(sn.contributors[0].staker.beneficiary,
                                                                               uint64(block.timestamp + s.grandfatherWindow));
-        delete s.stakedInNewToken[serviceNodeID];
+        delete s.stakedInFold[serviceNodeID];
 
         bytes32[3] memory bls381Pubkey  = _serviceNodeDelete(s, serviceNodeID);
 

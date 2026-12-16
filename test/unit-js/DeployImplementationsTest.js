@@ -47,7 +47,7 @@ describe("Linked libraries", function () {
 
 /**
  * Deploys proxies of the deployed (legacy) rewards contract, pool and factory, owned by the first
- * signer, with a new token and a swap, and returns them with the configuration of their upgrade.
+ * signer, with FOLD and a swap, and returns them with the configuration of their upgrade.
  */
 async function deployLegacy() {
     const [owner] = await ethers.getSigners();
@@ -57,19 +57,19 @@ async function deployLegacy() {
                                                setup.initArgs(token.target, pool.target));
     await (await pool.setBeneficiary(rewards.target)).wait();
     const factory = await upgrades.deployProxy(await ethers.getContractFactory(LEGACY_FACTORY), [rewards.target]);
-    const newToken = await (await ethers.getContractFactory("MockERC20")).deploy("New Token", "NEW", 10n ** 24n);
-    const swap = await (await ethers.getContractFactory("MockTokenSwap")).deploy(token.target, newToken.target, 1, 4);
+    const foldToken = await (await ethers.getContractFactory("MockERC20")).deploy("FOLD Token", "FOLD", 10n ** 24n);
+    const swap = await (await ethers.getContractFactory("MockTokenSwap")).deploy(token.target, foldToken.target, 1, 4);
     const config = {
         rewardsProxy: rewards.target,
         factoryProxy: factory.target,
-        newToken: newToken.target,
+        foldToken: foldToken.target,
         requirement: 25_000n,
         claimThreshold: 250_000n,
         poolRate: 151n,
         cutoff: 1_000_000n,
         swap: swap.target,
     };
-    return { owner, token, pool, rewards, factory, newToken, swap, config };
+    return { owner, token, pool, rewards, factory, foldToken, swap, config };
 }
 
 // The deployments and the owner's transactions of scripts/deploy-implementations.js, for proxies
@@ -77,11 +77,11 @@ async function deployLegacy() {
 // owns none of them.  The explorer verification itself cannot run on a local network.
 describe("Preparing the upgrade of the deployed implementations", function () {
     this.timeout(0);
-    let owner, deployer, token, pool, rewards, factory, newToken, swap, plan;
+    let owner, deployer, token, pool, rewards, factory, foldToken, swap, plan;
 
     before(async function () {
         let config;
-        ({ owner, token, pool, rewards, factory, newToken, swap, config } = await deployLegacy());
+        ({ owner, token, pool, rewards, factory, foldToken, swap, config } = await deployLegacy());
         deployer = (await ethers.getSigners())[3];
         plan = await prepareUpgrades({ ...config, deployer });
     });
@@ -124,12 +124,12 @@ describe("Preparing the upgrade of the deployed implementations", function () {
         expect(await upgrades.erc1967.getImplementationAddress(pool.target)).to.equal(plan.implementations.pool);
         expect(await upgrades.erc1967.getImplementationAddress(factory.target)).to.equal(plan.implementations.factory);
         const upgraded = await ethers.getContractAt(REWARDS, rewards.target);
-        expect(await upgraded.newToken()).to.equal(newToken.target);
-        expect(await upgraded.newTokenStakingRequirement()).to.equal(25_000n);
+        expect(await upgraded.foldToken()).to.equal(foldToken.target);
+        expect(await upgraded.foldStakingRequirement()).to.equal(25_000n);
         expect(await upgraded.grandfatherCutoff()).to.equal(1_000_000n);
         expect(await upgraded.seshSwap()).to.equal(swap.target);
         const upgradedPool = await ethers.getContractAt(POOL, pool.target);
-        expect(await upgradedPool.currencies()).to.deep.equal([token.target, newToken.target]);
+        expect(await upgradedPool.currencies()).to.deep.equal([token.target, foldToken.target]);
         const [seshRate] = await upgradedPool.currencyInfo(token.target);
         expect(seshRate).to.equal(0n);
     });
@@ -200,7 +200,7 @@ describe("Checking the upgrade's preconditions", function () {
         await expectRefusal({ ...config, factoryProxy: deployed.rewards.target }, "the factory proxy");
         await expectRefusal({ ...config, rewardsProxy: deployed.pool.target }, "the rewards proxy");
         await expectRefusal({ ...config, rewardsProxy: other.address }, "the rewards proxy");
-        await expectRefusal({ ...config, newToken: other.address }, `NEW_TOKEN ${other.address} is not a contract`);
+        await expectRefusal({ ...config, foldToken: other.address }, `FOLD_TOKEN ${other.address} is not a contract`);
 
         const otherRewards = await upgrades.deployProxy(await ethers.getContractFactory(LEGACY_REWARDS),
                                                         setup.initArgs(deployed.token.target, deployed.pool.target));
@@ -227,7 +227,7 @@ function trackedManifests() {
 // the in-process network.  The script's main() and its refusal to run off a fork are not tested.
 describe("Rehearsing the upgrade", function () {
     this.timeout(0);
-    let owner, recipient, other, token, newToken, pool, rewards, factory, nodes, config;
+    let owner, recipient, other, token, foldToken, pool, rewards, factory, nodes, config;
     const quiet = () => {};
 
     beforeEach(async function () {
@@ -251,10 +251,10 @@ describe("Rehearsing the upgrade", function () {
         }
         await (await rewards.connect(recipient)["claimRewards()"]()).wait();
 
-        // A pool that has paid out, and holds some of the new token.
-        newToken = await (await ethers.getContractFactory("MockERC20")).deploy("New Token", "NEW", 10n ** 24n);
+        // A pool that has paid out, and holds some FOLD.
+        foldToken = await (await ethers.getContractFactory("MockERC20")).deploy("FOLD Token", "FOLD", 10n ** 24n);
         await (await token.transfer(pool.target, 1_000_000_000_000n)).wait();
-        await (await newToken.transfer(pool.target, 10n ** 20n)).wait();
+        await (await foldToken.transfer(pool.target, 10n ** 20n)).wait();
         await time.increase(30 * 24 * 60 * 60);
         await (await pool.payoutReleased()).wait();
         await time.increase(24 * 60 * 60);
@@ -262,7 +262,7 @@ describe("Rehearsing the upgrade", function () {
         config = {
             rewardsProxy: rewards.target,
             factoryProxy: factory.target,
-            newToken: newToken.target,
+            foldToken: foldToken.target,
             requirement: 25_000n,
             claimThreshold: 250_000n,
             poolRate: 151n,
@@ -280,7 +280,7 @@ describe("Rehearsing the upgrade", function () {
         expect(report.checks.filter((c) => !c.ok)).to.deep.equal([]);
         expect(report.nodes).to.equal(5);
         expect(report.balances.released.sesh).to.not.equal(0n);
-        expect(report.balances.released.newToken).to.not.equal(0n);
+        expect(report.balances.released.fold).to.not.equal(0n);
         expect(report.gas.transactions.map((t) => t.description.split(":")[0].split("(")[0])).to.deep.equal([
             "ServiceNodeRewards", "RewardRatePool", "ServiceNodeContributionFactory",
             "RewardRatePool.addCurrency", "RewardRatePool.setPayoutRate", "ServiceNodeRewards.setSeshSwap",

@@ -10,19 +10,19 @@ const setup = require("./rewardsSetup.js");
 const REWARDS = "contracts/ServiceNodeRewards.sol:ServiceNodeRewards";
 const FACTORY = "contracts/ServiceNodeContributionFactory.sol:ServiceNodeContributionFactory";
 const CONTRIBUTION = "contracts/ServiceNodeContribution.sol:ServiceNodeContribution";
-const NEW_STAKE = 25_000n * 10n ** 18n;
+const FOLD_STAKE = 25_000n * 10n ** 18n;
 const STATUS_WAIT_FOR_OPERATOR = 0n;
 
 // The part of scripts/verify-contribution-contract.js that creates a contribution contract through
 // the factory.  The explorer verification that the script then runs cannot be tested locally.
 describe("Creating the contribution contract that the explorer verifies", function () {
-    let signer, rewards, factory, newToken;
+    let signer, rewards, factory, foldToken;
 
-    async function addNewToken() {
-        newToken = await (await ethers.getContractFactory("MockERC20")).deploy("New Token", "NEW", NEW_STAKE);
+    async function addFold() {
+        foldToken = await (await ethers.getContractFactory("MockERC20")).deploy("FOLD Token", "FOLD", FOLD_STAKE);
         rewards = await upgrades.upgradeProxy(rewards, await linkedFactory(REWARDS), {
             ...LINKED_LIBRARIES,
-            call: { fn: "initializeV2", args: [newToken.target, NEW_STAKE, NEW_STAKE, 0] },
+            call: { fn: "initializeV2", args: [foldToken.target, FOLD_STAKE, FOLD_STAKE, 0] },
         });
     }
 
@@ -34,8 +34,8 @@ describe("Creating the contribution contract that the explorer verifies", functi
         factory = await upgrades.deployProxy(await linkedFactory(FACTORY), [rewards.target], LINKED_LIBRARIES);
     });
 
-    it("creates an empty new token contract operated by the caller, with the arguments it reports", async function () {
-        await addNewToken();
+    it("creates an empty FOLD contract operated by the caller, with the arguments it reports", async function () {
+        await addFold();
         const { address, constructorArguments, call } = await createContributionContract(factory, signer);
         expect(await factory.owns(address)).to.equal(true);
         const contract = await ethers.getContractAt(CONTRIBUTION, address);
@@ -45,9 +45,9 @@ describe("Creating the contribution contract that the explorer verifies", functi
         expect(await contract.contributorAddressesLength()).to.equal(0n);
         expect(await contract.operator()).to.equal(signer.address);
         expect(await contract.admin()).to.equal(signer.address);
-        expect(await contract.TOKEN()).to.equal(newToken.target);
+        expect(await contract.TOKEN()).to.equal(foldToken.target);
 
-        const [rewardsAddress, maxContributors, key, sig, params, reserved, operator, admin, manualFinalize, inNewToken] =
+        const [rewardsAddress, maxContributors, key, sig, params, reserved, operator, admin, manualFinalize, inFold] =
             constructorArguments;
         expect(await contract.stakingRewardsContract()).to.equal(rewardsAddress);
         expect(await contract.maxContributors()).to.equal(maxContributors);
@@ -59,7 +59,7 @@ describe("Creating the contribution contract that the explorer verifies", functi
         expect(await contract.operator()).to.equal(operator);
         expect(await contract.admin()).to.equal(admin);
         expect(await contract.manualFinalize()).to.equal(manualFinalize);
-        expect(await contract.inNewToken()).to.equal(inNewToken);
+        expect(await contract.inFold()).to.equal(inFold);
         expect(call).to.deep.equal([key, sig, params, reserved, manualFinalize]);
 
         // The factory checked the proof of possession when it created the contract; the Ed25519
@@ -72,7 +72,7 @@ describe("Creating the contribution contract that the explorer verifies", functi
     });
 
     it("only simulates the call in a dry run", async function () {
-        await addNewToken();
+        await addFold();
         const { address, receipt } = await createContributionContract(factory, signer, { dryRun: true });
         expect(receipt).to.equal(null);
         expect(await ethers.provider.getCode(address)).to.equal("0x");
@@ -80,12 +80,12 @@ describe("Creating the contribution contract that the explorer verifies", functi
     });
 
     it("refuses to verify on a local network", async function () {
-        await addNewToken();
+        await addFold();
         const created = await createContributionContract(factory, signer);
         await expect(verifyContributionContract(hre, created)).to.be.rejectedWith("refusing to verify on network hardhat");
     });
 
-    it("refuses a rewards contract without a new token", async function () {
-        await expect(createContributionContract(factory, signer)).to.be.rejectedWith("has no new token");
+    it("refuses a rewards contract without FOLD", async function () {
+        await expect(createContributionContract(factory, signer)).to.be.rejectedWith("has no FOLD token");
     });
 });

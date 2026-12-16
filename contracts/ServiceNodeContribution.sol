@@ -28,8 +28,9 @@ import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 /// any time before finalisation, which resets the contract and refunds every
 /// contributor.  The `admin` configures the contract: it sets the node's keys,
 /// fee, reserved contributors and finalisation mode, finalizes, resets and
-/// rescues tokens.  A contract created with the factory's `deploy` has the same
-/// address in both roles.  `deployFor` creates one whose operator is another
+/// rescues tokens.  A contract created with the factory's `deploySESH` or
+/// `deployFOLD` has the same address in both roles.  `deployForSESH` and
+/// `deployForFOLD` create one whose operator is another
 /// address, such as a token vesting contract, which can contribute and withdraw
 /// but cannot configure a contract itself.
 contract ServiceNodeContribution is Shared, IServiceNodeContribution {
@@ -41,7 +42,7 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
     IERC20                                        public immutable TOKEN; // The staked token
     IServiceNodeRewards                           public immutable stakingRewardsContract;
     uint256                                       public immutable stakingRequirement;
-    bool                                          public immutable inNewToken;
+    bool                                          public immutable inFold;
 
     // Service Node
     bytes32[3]                                    private _blsPubkey;
@@ -115,7 +116,7 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
     /// funds the total required staking requirement of the contract.
     /// Finalisation being the registration of the node on
     /// `stakingRewardsContract`
-    /// @param _inNewToken Stake the rewards contract's `newToken` instead of SESH
+    /// @param _inFold Stake the rewards contract's `foldToken` instead of SESH
     constructor(
         address _stakingRewardsContract,
         uint256 _maxContributors,
@@ -126,16 +127,16 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         address _operator,
         address _admin,
         bool _manualFinalize,
-        bool _inNewToken
+        bool _inFold
     ) nzAddr(_stakingRewardsContract) nzUint(_maxContributors) {
         stakingRewardsContract = IServiceNodeRewards(_stakingRewardsContract);
-        inNewToken             = _inNewToken;
+        inFold                 = _inFold;
         stakingRequirement     = _currentRequirement();
-        TOKEN                  = _inNewToken ? stakingRewardsContract.newToken()
-                                             : IERC20(stakingRewardsContract.designatedToken());
-        // NOTE: Only `newToken` can be unset
+        TOKEN                  = _inFold ? stakingRewardsContract.foldToken()
+                                         : IERC20(stakingRewardsContract.designatedToken());
+        // NOTE: Only `foldToken` can be unset
         if (address(TOKEN) == address(0))
-            revert NewTokenNotSet();
+            revert FoldTokenNotSet();
         maxContributors        = _maxContributors;
         operator               = _operator;
         admin                  = _admin;
@@ -409,22 +410,22 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
 
         // NOTE: Transfer tokens and register the node on the `stakingRewardsContract`
         TOKEN.approve(address(stakingRewardsContract), stakingRequirement);
-        if (inNewToken)
-            stakingRewardsContract.addBLSPublicKeyNewToken(_blsPubkey, _blsSignature, _serviceNodeParams, contributors);
+        if (inFold)
+            stakingRewardsContract.addBLSPublicKeyFOLD(_blsPubkey, _blsSignature, _serviceNodeParams, contributors);
         else
-            stakingRewardsContract.addBLSPublicKey(_blsPubkey, _blsSignature, _serviceNodeParams, contributors);
+            stakingRewardsContract.addBLSPublicKeySESH(_blsPubkey, _blsSignature, _serviceNodeParams, contributors);
     }
 
     function _currentRequirement() private view returns (uint256) {
-        return inNewToken ? stakingRewardsContract.newTokenStakingRequirement()
-                          : stakingRewardsContract.stakingRequirement();
+        return inFold ? stakingRewardsContract.foldStakingRequirement()
+                      : stakingRewardsContract.stakingRequirement();
     }
 
-    /// @dev Whether `stakingRewardsContract` won't register this node: once it has a `newToken`, it
+    /// @dev Whether `stakingRewardsContract` won't register this node: once it has a `foldToken`, it
     /// only takes SESH from a node grandfathered for the operator's beneficiary, within its window.
     /// A node registered before the cutoff is listed when it leaves.
     function _unregistrable() private view returns (bool) {
-        if (inNewToken || address(stakingRewardsContract.newToken()) == address(0))
+        if (inFold || address(stakingRewardsContract.foldToken()) == address(0))
             return false;
         (address beneficiary, uint64 expiry) = stakingRewardsContract.grandfathered(_serviceNodeParams.serviceNodePubkey);
         return expiry < block.timestamp ||

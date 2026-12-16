@@ -167,11 +167,11 @@ describe("ServiceNodeContribution Contract Tests", function () {
         const [owner, operator] = await ethers.getSigners();
         const node = BLS_NODES[0];
         await expect(snContributionFactory.connect(operator)
-                                          .deploy(node.blsPubkey,
-                                                  node.blsSig,
-                                                  node.snParams,
-                                                  node.reserved,
-                                                  false /*manualFinalize*/)).to.emit(snContributionFactory, 'NewServiceNodeContributionContractV2');
+                                          .deploySESH(node.blsPubkey,
+                                                      node.blsSig,
+                                                      node.snParams,
+                                                      node.reserved,
+                                                      false /*manualFinalize*/)).to.emit(snContributionFactory, 'NewServiceNodeContributionContractV2');
     });
 
     describe("Deploy a contribution contract", function () {
@@ -185,11 +185,11 @@ describe("ServiceNodeContribution Contract Tests", function () {
             // NOTE: Deploy the contract
             const node = BLS_NODES[0];
             const tx = await snContributionFactory.connect(snOperator)
-                                                  .deploy(node.blsPubkey,
-                                                          node.blsSig,
-                                                          node.snParams,
-                                                          node.reserved,
-                                                          false /*manualFinalize*/);
+                                                  .deploySESH(node.blsPubkey,
+                                                              node.blsSig,
+                                                              node.snParams,
+                                                              node.reserved,
+                                                              false /*manualFinalize*/);
 
             // NOTE: Get TX logs to determine contract address
             const receipt                  = await tx.wait();
@@ -936,11 +936,11 @@ describe("ServiceNodeContribution Contract Tests", function () {
             [snOperator, reservedContributor1, reservedContributor2, reservedContributor3] = await ethers.getSigners();
             const node = BLS_NODES[0];
             let tx = await snContributionFactory.connect(snOperator)
-                                                .deploy(node.blsPubkey,
-                                                        node.blsSig,
-                                                        node.snParams,
-                                                        [],
-                                                        false /*manualFinalize*/);
+                                                .deploySESH(node.blsPubkey,
+                                                            node.blsSig,
+                                                            node.snParams,
+                                                            [],
+                                                            false /*manualFinalize*/);
 
             const receipt = await tx.wait();
             const event = getContractEvent(receipt.logs, "NewServiceNodeContributionContractV2");
@@ -1084,11 +1084,11 @@ describe("ServiceNodeContribution Contract Tests", function () {
 
             const node = BLS_NODES[0];
             const tx = await snContributionFactory.connect(snOperator)
-                                                  .deploy(node.blsPubkey,
-                                                          node.blsSig,
-                                                          node.snParams,
-                                                          reservedContributors,
-                                                          false /*manualFinalize*/);
+                                                  .deploySESH(node.blsPubkey,
+                                                              node.blsSig,
+                                                              node.snParams,
+                                                              reservedContributors,
+                                                              false /*manualFinalize*/);
 
             const receipt         = await tx.wait();
             const event           = getContractEvent(receipt.logs, "NewServiceNodeContributionContractV2");
@@ -1283,11 +1283,11 @@ describe("ServiceNodeContribution Contract Tests", function () {
             // Deploy the contract
             const node = BLS_NODES[0];
             const tx = await snContributionFactory.connect(snOperator)
-                                                  .deploy(oldNode.blsPubkey,
-                                                          oldNode.blsSig,
-                                                          oldNode.snParams,
-                                                          [],
-                                                          false /*manualFinalize*/);
+                                                  .deploySESH(oldNode.blsPubkey,
+                                                              oldNode.blsSig,
+                                                              oldNode.snParams,
+                                                              [],
+                                                              false /*manualFinalize*/);
 
             const receipt = await tx.wait();
             const event = getContractEvent(receipt.logs, "NewServiceNodeContributionContractV2");

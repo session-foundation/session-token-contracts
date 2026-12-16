@@ -16,9 +16,9 @@ library ServiceNodeContributionDeployer {
                     address operator,
                     address admin,
                     bool manualFinalize,
-                    bool inNewToken
+                    bool inFold
     ) external returns (ServiceNodeContribution) {
         return new ServiceNodeContribution(stakingRewardsContract, maxContributors, key, sig, params,
-                                           reserved, operator, admin, manualFinalize, inNewToken);
+                                           reserved, operator, admin, manualFinalize, inFold);
     }
 }

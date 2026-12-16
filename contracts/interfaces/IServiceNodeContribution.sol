@@ -115,11 +115,11 @@ interface IServiceNodeContribution {
     error OnlyAdminOperatorIsAuthorised                (address addr, address admin, address operator);
     error MaxContributorsExceeded                      (uint256 maxContributors);
 
-    /// @notice A new token stake, but the rewards contract has no `newToken`.
-    error NewTokenNotSet                               ();
+    /// @notice A FOLD stake, but the rewards contract has no `foldToken`.
+    error FoldTokenNotSet                               ();
 
     /// @notice The rewards contract won't register this SESH node: once it has a
-    /// `newToken`, it only takes SESH from a node grandfathered for the
+    /// `foldToken`, it only takes SESH from a node grandfathered for the
     /// operator's beneficiary, within its window (see
     /// `ServiceNodeRewards.grandfathered`). A node registered before the cutoff
     /// is listed when it leaves.
@@ -277,7 +277,7 @@ interface IServiceNodeContribution {
     /// @notice Helper function that invokes `resetUpdate` and then contributes
     /// the operator's funds.  The caller must be both the admin and the
     /// operator, so this is only usable when they are the same address, as
-    /// they are for a contract created with the factory's `deploy`.
+    /// they are for a contract created with the factory's `deploySESH` or `deployFOLD`.
     ///
     /// This function is equivalent to calling in sequence:
     ///

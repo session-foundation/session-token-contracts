@@ -19,11 +19,11 @@ contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeabl
 
     // Events
     /// @notice A multi-contrib contract was created.  `token` is the token
-    /// that it stakes: the rewards contract's SESH, or its `newToken` for a
-    /// contract created with `deployNewToken` or `deployForNewToken`.  `admin`
+    /// that it stakes: the rewards contract's SESH, or its `foldToken` for a
+    /// contract created with `deployFOLD` or `deployForFOLD`.  `admin`
     /// is the account that created it and configures it, and `operator` the
     /// account that runs the node; they are the same for a contract created
-    /// with `deploy` or `deployNewToken`.
+    /// with `deploySESH` or `deployFOLD`.
     event NewServiceNodeContributionContractV2(
         address indexed contributorContract,
         address token,
@@ -33,7 +33,7 @@ contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeabl
     );
 
     // Errors
-    /// @notice `deployFor` was given the zero address as the operator.
+    /// @notice `deployForSESH` or `deployForFOLD` was given the zero address as the operator.
     error OperatorIsZeroAddress();
 
     /// @notice Locks the initialisers of the implementation contract itself, so that only a proxy
@@ -51,32 +51,33 @@ contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeabl
     }
 
     /// @notice Create a new multi-contrib contract, tracked by this factory,
-    /// whose operator and admin are both the caller.  This is `deployFor` with
-    /// the caller as the operator.
+    /// whose operator and admin are both the caller, for a node staked in SESH.
+    /// This is `deployForSESH` with the caller as the operator.
     /// @return result The address of the new multi-contrib contract
-    function deploy(bytes32[3] calldata key,
-                    bytes32[6] calldata sig,
-                    IServiceNodeRewards.ServiceNodeParams calldata params,
-                    IServiceNodeRewards.ReservedContributor[] calldata reserved,
-                    bool manualFinalize
+    function deploySESH(bytes32[3] calldata key,
+                        bytes32[6] calldata sig,
+                        IServiceNodeRewards.ServiceNodeParams calldata params,
+                        IServiceNodeRewards.ReservedContributor[] calldata reserved,
+                        bool manualFinalize
     ) external returns (address result) {
         result = _deploy(msg.sender, key, sig, params, reserved, manualFinalize, false);
     }
 
-    /// @notice As `deploy`, for a node staked in the rewards contract's `newToken`.
-    function deployNewToken(bytes32[3] calldata key,
-                            bytes32[6] calldata sig,
-                            IServiceNodeRewards.ServiceNodeParams calldata params,
-                            IServiceNodeRewards.ReservedContributor[] calldata reserved,
-                            bool manualFinalize
+    /// @notice As `deploySESH`, for a node staked in the rewards contract's `foldToken`.
+    function deployFOLD(bytes32[3] calldata key,
+                        bytes32[6] calldata sig,
+                        IServiceNodeRewards.ServiceNodeParams calldata params,
+                        IServiceNodeRewards.ReservedContributor[] calldata reserved,
+                        bool manualFinalize
     ) external returns (address result) {
         result = _deploy(msg.sender, key, sig, params, reserved, manualFinalize, true);
     }
 
     /// @notice Create a new multi-contrib contract, tracked by this factory,
-    /// whose operator is `operator` and whose admin is the caller.  Anyone may
-    /// call this, naming any operator: the operator still has to make the
-    /// first contribution itself, and can always withdraw before finalisation.
+    /// whose operator is `operator` and whose admin is the caller, for a node
+    /// staked in SESH.  Anyone may call this, naming any operator: the operator
+    /// still has to make the first contribution itself, and can always withdraw
+    /// before finalisation.
     /// This lets the controller of a token vesting contract create a contract
     /// that the vesting contract operates, which it cannot do itself.
     ///
@@ -84,23 +85,23 @@ contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeabl
     /// name `operator`, so this reverts until the rewards contract has switched
     /// to BLS12-381 signatures.
     /// @return result The address of the new multi-contrib contract
-    function deployFor(address operator,
-                       bytes32[3] calldata key,
-                       bytes32[6] calldata sig,
-                       IServiceNodeRewards.ServiceNodeParams calldata params,
-                       IServiceNodeRewards.ReservedContributor[] calldata reserved,
-                       bool manualFinalize
+    function deployForSESH(address operator,
+                           bytes32[3] calldata key,
+                           bytes32[6] calldata sig,
+                           IServiceNodeRewards.ServiceNodeParams calldata params,
+                           IServiceNodeRewards.ReservedContributor[] calldata reserved,
+                           bool manualFinalize
     ) external returns (address result) {
         result = _deploy(operator, key, sig, params, reserved, manualFinalize, false);
     }
 
-    /// @notice As `deployFor`, for a node staked in the rewards contract's `newToken`.
-    function deployForNewToken(address operator,
-                               bytes32[3] calldata key,
-                               bytes32[6] calldata sig,
-                               IServiceNodeRewards.ServiceNodeParams calldata params,
-                               IServiceNodeRewards.ReservedContributor[] calldata reserved,
-                               bool manualFinalize
+    /// @notice As `deployForSESH`, for a node staked in the rewards contract's `foldToken`.
+    function deployForFOLD(address operator,
+                           bytes32[3] calldata key,
+                           bytes32[6] calldata sig,
+                           IServiceNodeRewards.ServiceNodeParams calldata params,
+                           IServiceNodeRewards.ReservedContributor[] calldata reserved,
+                           bool manualFinalize
     ) external returns (address result) {
         result = _deploy(operator, key, sig, params, reserved, manualFinalize, true);
     }
@@ -111,7 +112,7 @@ contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeabl
                      IServiceNodeRewards.ServiceNodeParams memory params,
                      IServiceNodeRewards.ReservedContributor[] memory reserved,
                      bool manualFinalize,
-                     bool inNewToken
+                     bool inFold
     ) private whenNotPaused returns (address result) {
         if (operator == address(0))
             revert OperatorIsZeroAddress();
@@ -126,7 +127,7 @@ contract ServiceNodeContributionFactory is Initializable, Ownable2StepUpgradeabl
             operator,
             msg.sender,
             manualFinalize,
-            inNewToken
+            inFold
         ));
         deployedContracts[result] = true;
         emit NewServiceNodeContributionContractV2(result, address(ServiceNodeContribution(result).TOKEN()),

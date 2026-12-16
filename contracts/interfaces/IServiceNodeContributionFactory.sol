@@ -7,31 +7,31 @@ interface IServiceNodeContributionFactory {
     function stakingRewardsContract()   external view returns (IServiceNodeRewards);
     function deployedContracts(address) external view returns (bool);
 
-    function deploy(bytes32[3] calldata key,
-                    bytes32[6] calldata sig,
-                    IServiceNodeRewards.ServiceNodeParams calldata params,
-                    IServiceNodeRewards.ReservedContributor[] calldata reserved,
-                    bool manualFinalize) external returns (address result);
+    function deploySESH(bytes32[3] calldata key,
+                        bytes32[6] calldata sig,
+                        IServiceNodeRewards.ServiceNodeParams calldata params,
+                        IServiceNodeRewards.ReservedContributor[] calldata reserved,
+                        bool manualFinalize) external returns (address result);
 
-    function deployNewToken(bytes32[3] calldata key,
-                            bytes32[6] calldata sig,
-                            IServiceNodeRewards.ServiceNodeParams calldata params,
-                            IServiceNodeRewards.ReservedContributor[] calldata reserved,
-                            bool manualFinalize) external returns (address result);
+    function deployFOLD(bytes32[3] calldata key,
+                        bytes32[6] calldata sig,
+                        IServiceNodeRewards.ServiceNodeParams calldata params,
+                        IServiceNodeRewards.ReservedContributor[] calldata reserved,
+                        bool manualFinalize) external returns (address result);
 
-    function deployFor(address operator,
-                       bytes32[3] calldata key,
-                       bytes32[6] calldata sig,
-                       IServiceNodeRewards.ServiceNodeParams calldata params,
-                       IServiceNodeRewards.ReservedContributor[] calldata reserved,
-                       bool manualFinalize) external returns (address result);
+    function deployForSESH(address operator,
+                           bytes32[3] calldata key,
+                           bytes32[6] calldata sig,
+                           IServiceNodeRewards.ServiceNodeParams calldata params,
+                           IServiceNodeRewards.ReservedContributor[] calldata reserved,
+                           bool manualFinalize) external returns (address result);
 
-    function deployForNewToken(address operator,
-                               bytes32[3] calldata key,
-                               bytes32[6] calldata sig,
-                               IServiceNodeRewards.ServiceNodeParams calldata params,
-                               IServiceNodeRewards.ReservedContributor[] calldata reserved,
-                               bool manualFinalize) external returns (address result);
+    function deployForFOLD(address operator,
+                           bytes32[3] calldata key,
+                           bytes32[6] calldata sig,
+                           IServiceNodeRewards.ServiceNodeParams calldata params,
+                           IServiceNodeRewards.ReservedContributor[] calldata reserved,
+                           bool manualFinalize) external returns (address result);
 
     function owns(address contractAddress) external view returns (bool);
 }

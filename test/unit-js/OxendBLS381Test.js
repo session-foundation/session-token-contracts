@@ -12,7 +12,7 @@ const setup = require("./rewardsSetup.js");
 // oxend's tags with eth::bls381::sign.
 const vectors = require("./fixtures/oxend-bls381-localdev.json");
 
-const ADD = "addBLSPublicKey(bytes32[3],bytes32[6],(uint256,uint256,uint256,uint16),((address,address),uint256)[])";
+const ADD = "addBLSPublicKeySESH(bytes32[3],bytes32[6],(uint256,uint256,uint256,uint16),((address,address),uint256)[])";
 const VALIDATE = "validateProofOfPossession(bytes32[3],bytes32[6],address,uint256)";
 const UPDATE = "updateRewardsBalances(address,bytes,bytes32[6],uint64[])";
 const EXIT = "exitBLSPublicKeyWithSignature(uint256,uint256,bytes32[6],uint64[])";

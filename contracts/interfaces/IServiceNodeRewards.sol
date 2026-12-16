@@ -92,8 +92,8 @@ interface IServiceNodeRewards {
     function bls381AggregatePubkey() external view returns (bytes32[3] memory);
     function bls381Pubkey(uint64 serviceNodeID) external view returns (bytes32[3] memory);
     function stakingRequirement() external view returns (uint256);
-    function newToken() external view returns (IERC20);
-    function newTokenStakingRequirement() external view returns (uint256);
+    function foldToken() external view returns (IERC20);
+    function foldStakingRequirement() external view returns (uint256);
     function grandfathered(uint256 ed25519Pubkey) external view returns (address beneficiary, uint64 expiry);
     function totalNodes() external view returns (uint256);
 
@@ -122,13 +122,13 @@ interface IServiceNodeRewards {
         ServiceNodeParams memory serviceNodeParams,
         Contributor[] memory contributors
     ) external;
-    function addBLSPublicKey(
+    function addBLSPublicKeySESH(
         bytes32[3] calldata blsPubkey,
         bytes32[6] calldata blsSignature,
         ServiceNodeParams memory serviceNodeParams,
         Contributor[] memory contributors
     ) external;
-    function addBLSPublicKeyNewToken(
+    function addBLSPublicKeyFOLD(
         bytes32[3] calldata blsPubkey,
         bytes32[6] calldata blsSignature,
         ServiceNodeParams memory serviceNodeParams,
