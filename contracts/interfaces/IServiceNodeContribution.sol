@@ -207,6 +207,10 @@ interface IServiceNodeContribution {
     ///
     /// If the caller is not a contributor in this contract, the contract
     /// reverts.
+    ///
+    /// @param newBeneficiary The address that will receive the caller's
+    /// rewards.  If this is `address(0)`, the caller becomes their own
+    /// beneficiary.
     function updateBeneficiary(address newBeneficiary) external;
 
     /// @notice Contribute funds to the contract for the node run by
@@ -224,16 +228,15 @@ interface IServiceNodeContribution {
     /// regardless of having a reservation or not.
     ///
     /// @param amount The amount of `TOKEN` to contribute to the contract.
-    /// @param beneficiary Optionally specify a beneficiary where rewards will
-    /// be paid out to. You may set this to `address(0)` to omit this field and
-    /// use the default behaviour which does one of two things,
+    /// @param beneficiary The address that will receive the caller's rewards.
+    /// A non-zero address becomes the caller's beneficiary, replacing any
+    /// beneficiary they had.  `address(0)` does one of two things:
     ///
-    ///   1. If the contributor has not assigned a beneficiary yet, it assigns
-    ///   the current interacting wallet as the beneficiary (e.g. The rewards
-    ///   are paid to the staking wallet).
+    ///   1. If the caller is not yet a contributor, the caller becomes their
+    ///   own beneficiary (the rewards are paid to the staking wallet).
     ///
-    ///   2. If the contributor has already assigned a beneficiary, the
-    ///   beneficiary for the contributor remains unchanged.
+    ///   2. If the caller is already a contributor, their beneficiary remains
+    ///   unchanged.
     function contributeFunds(uint256 amount, address beneficiary) external;
 
     /// @notice Activate the node by transferring the registration details and

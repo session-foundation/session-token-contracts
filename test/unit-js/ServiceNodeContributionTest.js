@@ -435,6 +435,81 @@ describe("ServiceNodeContribution Contract Tests", function () {
                          [[snOperator.address], /*beneficiary*/ [snOperator.address], [BigInt(STAKING_TEST_AMNT / 4 + 9_000000000)]])
              });
 
+             describe("Beneficiaries of top-ups", function () {
+                 let contributor, beneficiaryB, beneficiaryC;
+
+                 // Makes `contributor`'s first contribution, of the minimum, with beneficiary B
+                 async function contributeWithB() {
+                     const minContribution = await snContribution.minimumContribution();
+                     await seshToken.transfer(contributor, TEST_AMNT);
+                     await seshToken.connect(contributor).approve(snContribution, TEST_AMNT);
+                     await expect(snContribution.connect(contributor).contributeFunds(minContribution, beneficiaryB.address))
+                           .to.emit(snContribution, "NewContribution")
+                           .withArgs(contributor.address, beneficiaryB.address, minContribution);
+                 }
+
+                 async function beneficiaryOf(address) {
+                     const [addrs, beneficiaries] = await snContribution.getContributions();
+                     return beneficiaries[addrs.indexOf(address)];
+                 }
+
+                 beforeEach(async function () {
+                     [, contributor, beneficiaryB, beneficiaryC] = await ethers.getSigners();
+                 });
+
+                 it("keeps the beneficiary on a top-up with the zero address", async function () {
+                     await contributeWithB();
+                     const topup = BigInt(1_000000000);
+                     await expect(snContribution.connect(contributor).contributeFunds(topup, beneficiaryData))
+                           .to.emit(snContribution, "NewContribution")
+                           .withArgs(contributor.address, beneficiaryB.address, topup)
+                           .and.not.to.emit(snContribution, "UpdateStakerBeneficiary");
+                     expect(await beneficiaryOf(contributor.address)).to.equal(beneficiaryB.address);
+                 });
+
+                 it("registers the node with the beneficiary kept by a zero-address top-up that fills it", async function () {
+                     await contributeWithB();
+                     const remaining = BigInt(STAKING_TEST_AMNT) - await snContribution.totalContribution();
+                     await expect(snContribution.connect(contributor).contributeFunds(remaining, beneficiaryData))
+                           .to.emit(snContribution, "Finalized");
+                     expect(await snContribution.status()).to.equal(SN_CONTRIB_Status_Finalized);
+                     const node = await snRewards.serviceNodes(1);
+                     expect(node.contributors.map((c) => [c.staker.addr, c.staker.beneficiary])).to.deep.equal([
+                         [snOperator.address, snOperator.address],
+                         [contributor.address, beneficiaryB.address],
+                     ]);
+                 });
+
+                 it("changes the beneficiary on a top-up with another beneficiary", async function () {
+                     await contributeWithB();
+                     const topup = BigInt(1_000000000);
+                     await expect(snContribution.connect(contributor).contributeFunds(topup, beneficiaryC.address))
+                           .to.emit(snContribution, "UpdateStakerBeneficiary")
+                           .withArgs(contributor.address, beneficiaryC.address)
+                           .and.to.emit(snContribution, "NewContribution")
+                           .withArgs(contributor.address, beneficiaryC.address, topup);
+                     expect(await beneficiaryOf(contributor.address)).to.equal(beneficiaryC.address);
+                 });
+
+                 it("makes the contributor its own beneficiary on a first contribution with the zero address", async function () {
+                     const minContribution = await snContribution.minimumContribution();
+                     await seshToken.transfer(contributor, minContribution);
+                     await seshToken.connect(contributor).approve(snContribution, minContribution);
+                     await expect(snContribution.connect(contributor).contributeFunds(minContribution, beneficiaryData))
+                           .to.emit(snContribution, "NewContribution")
+                           .withArgs(contributor.address, contributor.address, minContribution);
+                     expect(await beneficiaryOf(contributor.address)).to.equal(contributor.address);
+                 });
+
+                 it("makes the contributor its own beneficiary on updateBeneficiary with the zero address", async function () {
+                     await contributeWithB();
+                     await expect(snContribution.connect(contributor).updateBeneficiary(beneficiaryData))
+                           .to.emit(snContribution, "UpdateStakerBeneficiary")
+                           .withArgs(contributor.address, contributor.address);
+                     expect(await beneficiaryOf(contributor.address)).to.equal(contributor.address);
+                 });
+             });
+
              describe("Should be able to have multiple contributors w/min contribution", async function () {
                  beforeEach(async function () {
                      // NOTE: Get operator contribution

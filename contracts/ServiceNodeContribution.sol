@@ -258,8 +258,8 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         emit UpdateReservedContributors(reserved);
     }
 
-    // @notice Select the beneficiary as the `beneficiary` is not the
-    // zero-address. Otherwise the derived beneficiary is set to `caller`.
+    /// @dev Returns `beneficiary`, or `caller` if `beneficiary` is the zero
+    /// address.
     function deriveBeneficiary(address caller, address beneficiary) private pure returns (address result) {
         result = beneficiary == address(0) ? caller : beneficiary;
     }
@@ -274,29 +274,28 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
         if (status != Status.OpenForPublicContrib && status != Status.WaitForFinalized)
             revert BeneficiaryUpdatingDisabledNodeIsNotOpen(_serviceNodeParams.serviceNodePubkey);
 
-        address desiredBeneficiary = deriveBeneficiary(stakerAddr, newBeneficiary);
-        address oldBeneficiary     = address(0);
-        bool updated               = false;
-        uint256 length             = _contributorAddresses.length;
-        for (uint256 i = 0; i < length; ) {
-            IServiceNodeRewards.Staker storage staker = _contributorAddresses[i];
-            if (staker.addr == stakerAddr) {
-                if (staker.beneficiary == desiredBeneficiary)
-                    return;
-
-                updated            = true;
-                oldBeneficiary     = staker.beneficiary;
-                staker.beneficiary = desiredBeneficiary;
-                break;
-            }
-
-            unchecked { i += 1; }
-        }
-
-        if (!updated)
+        address desiredBeneficiary  = deriveBeneficiary(stakerAddr, newBeneficiary);
+        (bool found, uint256 index) = _contributorIndex(stakerAddr);
+        if (!found)
             revert NonContributorUpdatedBeneficiary(stakerAddr);
 
+        IServiceNodeRewards.Staker storage staker = _contributorAddresses[index];
+        if (staker.beneficiary == desiredBeneficiary)
+            return;
+
+        staker.beneficiary = desiredBeneficiary;
         emit UpdateStakerBeneficiary(stakerAddr, desiredBeneficiary);
+    }
+
+    /// @dev Returns whether `addr` is a contributor and, if it is, its index
+    /// in `_contributorAddresses`.
+    function _contributorIndex(address addr) private view returns (bool found, uint256 index) {
+        uint256 length = _contributorAddresses.length;
+        for (index = 0; index < length; ) {
+            if (_contributorAddresses[index].addr == addr)
+                return (true, index);
+            unchecked { index += 1; }
+        }
     }
 
     function contributeFunds(uint256 amount, address beneficiary) external { _contributeFunds(msg.sender, beneficiary, amount); }
@@ -339,12 +338,19 @@ contract ServiceNodeContribution is Shared, IServiceNodeContribution {
                 revert ContributionBelowMinAmount(amount, minimumContribution());
         }
 
-        // NOTE: Add the contributor to the contract
-        address desiredBeneficiary = deriveBeneficiary(caller, beneficiary);
-        if (contributions[caller] == 0) {
+        // NOTE: Add the contributor to the contract.  A contributor who is
+        // already in the contract keeps their beneficiary unless they name
+        // another one.
+        (bool found, uint256 index) = _contributorIndex(caller);
+        address desiredBeneficiary;
+        if (!found) {
+            desiredBeneficiary = deriveBeneficiary(caller, beneficiary);
             _contributorAddresses.push(IServiceNodeRewards.Staker(caller, desiredBeneficiary));
+        } else if (beneficiary == address(0)) {
+            desiredBeneficiary = _contributorAddresses[index].beneficiary;
         } else {
-            _updateBeneficiary(caller, desiredBeneficiary);
+            desiredBeneficiary = beneficiary;
+            _updateBeneficiary(caller, beneficiary);
         }
         if (caller == operator)
             _requireRegistrable();
