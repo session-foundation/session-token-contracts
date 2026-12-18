@@ -21,6 +21,9 @@
 // X then Y), its Ed25519 public key (64 hex characters) and its operator's beneficiary (a 0x
 // address), separated by single spaces; blank lines and lines starting with `#` are ignored.  An
 // exit of a node registered before the cutoff whose BN254 key is not in the map stops the script.
+// Contract entries that oxend never knew as nodes are not in the map either; they are named in a
+// separate list (on Arbitrum One, the one in mainnet.js), and their exits are reported but give no
+// entry, since they were never nodes that could be grandfathered.  A key may not be in both.
 // The script also compares every node of the map that is still in the contract, with the
 // registration it had at the cutoff, against the contract's record of it, and reports every
 // difference.
@@ -43,6 +46,9 @@
 //                       mainnet cutoff in mainnet.js and may not differ from it
 //   NODE_MAP            the map of oxend's nodes at the cutoff (see grandfather-map.js); on
 //                       Arbitrum One, by default the committed mainnet map named in mainnet.js
+//   UNKNOWN_TO_OXEND    optional: a file listing the BN254 keys of contract entries that oxend did
+//                       not know, one per line (blank lines and lines starting with # ignored); on
+//                       Arbitrum One, by default the list in mainnet.js
 //   END_BLOCK           optional: the last block to read events from (default: the latest)
 //   JSON_OUT            optional: a file to write the JSON result to (default: printed)
 //
@@ -123,6 +129,20 @@ function loadSnapshot(text) {
   return nodes;
 }
 
+/**
+ * Returns the BN254 keys listed in `text`, one per line, ignoring blank lines and lines starting
+ * with `#`.  Throws, naming the line, on anything that is not a key.
+ */
+function loadKeyList(text) {
+  const keys = [];
+  text.split('\n').forEach((content, index) => {
+    if (content.trim() === '' || content.startsWith('#')) return;
+    if (!/^[0-9a-f]{128}$/.test(content)) throw new Error(`key list line ${index + 1} is not a BN254 key: ${content}`);
+    keys.push(content);
+  });
+  return keys;
+}
+
 /** Returns the first block whose timestamp is at least `timestamp`. */
 async function blockAtOrAfter(remote, timestamp, latest) {
   const time = async (number) => {
@@ -155,13 +175,15 @@ async function getLogs(remote, address, event, from, to) {
  * under the upgraded contract's rules, from oxend's nodes at the cutoff (`snapshot`, as
  * `loadSnapshot` returns it), and returns every Ed25519 public key that the events concern, with
  * the entry that the upgraded contract would hold for it (or none) and its history, one line per
- * event.  Throws, naming them, if nodes registered before the cutoff that leave are missing from
- * the node map.
+ * event, and the exits of the contract entries in `unknownToOxend` (a set of BN254 keys), which
+ * give no entry.  Throws, naming them, if nodes registered before the cutoff that leave are in
+ * neither the node map nor `unknownToOxend`.
  */
-function replay(snapshot, events, window) {
+function replay(snapshot, events, window, unknownToOxend = new Set()) {
   const keys = new Map();   // Ed25519 hex -> { entry, history }
   const nodes = new Map();  // node ID -> { ed25519, beneficiary, registered, beforeCutoff }
   const missing = [];
+  const unknown = [];
   const keyState = (ed25519) => {
     if (!keys.has(ed25519)) keys.set(ed25519, { entry: null, history: [] });
     return keys.get(ed25519);
@@ -191,6 +213,11 @@ function replay(snapshot, events, window) {
       let node = nodes.get(id);
       if (!node) {
         const known = snapshot.get(bn254Hex(event.args.pubkey));
+        if (!known && unknownToOxend.has(bn254Hex(event.args.pubkey))) {
+          unknown.push({ id, bn254: bn254Hex(event.args.pubkey), time: event.time, block: event.block,
+                         liquidated: event.liquidated });
+          continue;
+        }
         if (!known) {
           missing.push(`node ${id}, BN254 key ${bn254Hex(event.args.pubkey)}, left ${date(event.time)} (block ${event.block})`);
           continue;
@@ -212,7 +239,7 @@ function replay(snapshot, events, window) {
   }
   if (missing.length)
     throw new Error(`nodes registered before the cutoff that left are missing from the node map:\n  ${missing.join('\n  ')}`);
-  return keys;
+  return { keys, unknown };
 }
 
 /**
@@ -250,15 +277,22 @@ async function checkSnapshot(remote, rewards, snapshot, cutoff, blockTag, leftAf
 /**
  * Builds the seeds for the rewards proxy `rewards`, reading the chain through `remote` (a function
  * that sends JSON-RPC requests, `{ method, params }`, and returns their results in order).
- * `nodeMap` is the text of the node map, `cutoff` the cutoff as a unix time, `endBlock`
+ * `nodeMap` is the text of the node map, `unknownToOxend` the BN254 keys (hex) of the contract
+ * entries that oxend did not know, `cutoff` the cutoff as a unix time, `endBlock`
  * the last block to read (default: the latest).  Returns the seeds, the entries left out because
  * their window ended before the end block, the other keys considered and not seeded, the
  * consistency check's result and the owner's transactions.
  */
-async function buildSeeds({ remote, rewards, nodeMap, cutoff, endBlock, log = () => {} }) {
+async function buildSeeds({ remote, rewards, nodeMap, unknownToOxend = [], cutoff, endBlock, log = () => {} }) {
   rewards = ethers.getAddress(rewards);
   cutoff = BigInt(cutoff);
   const snapshot = loadSnapshot(nodeMap);
+  for (const key of unknownToOxend)
+    if (!/^[0-9a-f]{128}$/i.test(key)) throw new Error(`${key} is not a BN254 key`);
+  const unknownKeys = new Set(unknownToOxend.map((key) => key.toLowerCase()));
+  const inBoth = [...unknownKeys].filter((key) => snapshot.has(key));
+  if (inBoth.length)
+    throw new Error(`keys both in the node map and among the entries that oxend did not know:\n  ${inBoth.join('\n  ')}`);
   const [latestHex] = await remote([{ method: 'eth_blockNumber', params: [] }]);
   const end = endBlock === undefined ? Number(BigInt(latestHex)) : Number(endBlock);
   const blockTag = ethers.toQuantity(end);
@@ -300,7 +334,7 @@ async function buildSeeds({ remote, rewards, nodeMap, cutoff, endBlock, log = ()
   }
   const owner = await read('owner');
 
-  const keys = replay(snapshot, decoded, window);
+  const { keys, unknown } = replay(snapshot, decoded, window, unknownKeys);
   const seeds = [], expired = [], notSeeded = [];
   for (const [ed25519, state] of [...keys.entries()].sort(([a], [b]) => (a < b ? -1 : 1))) {
     const listed = state.entry && { ed25519Pubkey: '0x' + ed25519, beneficiary: state.entry.beneficiary,
@@ -328,7 +362,7 @@ async function buildSeeds({ remote, rewards, nodeMap, cutoff, endBlock, log = ()
   }
   return {
     rewards, cutoff, cutoffBlock, endBlock: end, upgradeBlock: upgrade ? Number(upgrade[0]) : null, window,
-    endTime, snapshotNodes: snapshot.size, events: decoded.length, seeds, expired, notSeeded, check, transactions,
+    endTime, snapshotNodes: snapshot.size, events: decoded.length, seeds, expired, unknown, notSeeded, check, transactions,
   };
 }
 
@@ -352,6 +386,12 @@ function formatList(result) {
     lines.push(`  ${entry.ed25519Pubkey.slice(2)}  ${entry.beneficiary}`);
     for (const line of entry.history) lines.push(`      ${line}`);
     lines.push(`      its window ended ${date(entry.expiry)}, so it needs no entry`);
+  }
+  lines.push('', `Not seeded: contract entries that oxend did not know (${result.unknown.length}):`);
+  for (const entry of result.unknown) {
+    lines.push(`  node ${entry.id}  ${entry.bn254}`);
+    lines.push(`      left ${date(entry.time)} (${entry.liquidated ? 'liquidation' : 'exit'} of node ${entry.id}); ` +
+               'oxend never knew it as a node, so it was not a node that could be grandfathered');
   }
   lines.push('', `Considered and not seeded (${result.notSeeded.length}):`);
   for (const key of result.notSeeded) {
@@ -385,10 +425,18 @@ async function main() {
     nodeMap = MAINNET.nodeMap;
     console.error(`NODE_MAP not set: using the mainnet map ${nodeMap}`);
   }
+  let unknownToOxend = [];
+  if (process.env.UNKNOWN_TO_OXEND) {
+    unknownToOxend = loadKeyList(fs.readFileSync(process.env.UNKNOWN_TO_OXEND, 'utf8'));
+  } else if (BigInt(chainId) === MAINNET.chainId) {
+    unknownToOxend = MAINNET.unknownToOxend.map((entry) => entry.bn254);
+    console.error(`UNKNOWN_TO_OXEND not set: using the ${unknownToOxend.length} mainnet entries in mainnet.js`);
+  }
   const result = await buildSeeds({
     remote,
     rewards: env('SN_REWARDS'),
     nodeMap: fs.readFileSync(nodeMap || env('NODE_MAP'), 'utf8'),
+    unknownToOxend,
     cutoff: grandfatherCutoff(chainId, process.env.GRANDFATHER_CUTOFF, console.error),
     endBlock: process.env.END_BLOCK,
     log: console.error,
@@ -408,4 +456,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { buildSeeds, formatList, loadSnapshot, replay, STAKED, DEFAULT_WINDOW };
+module.exports = { buildSeeds, formatList, loadSnapshot, loadKeyList, replay, STAKED, DEFAULT_WINDOW };

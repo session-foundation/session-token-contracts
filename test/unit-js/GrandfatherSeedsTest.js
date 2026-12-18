@@ -3,7 +3,7 @@ const { ethers, upgrades, network } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
 const { prepareUpgrades } = require("../../scripts/deploy-implementations.js");
 const fs = require("fs");
-const { buildSeeds, formatList, loadSnapshot, STAKED } = require("../../scripts/grandfather-seeds.js");
+const { buildSeeds, formatList, loadSnapshot, loadKeyList, STAKED } = require("../../scripts/grandfather-seeds.js");
 const { MAINNET, grandfatherCutoff } = require("../../scripts/mainnet.js");
 const { nodeMap: mapFromOxend } = require("../../scripts/grandfather-map.js");
 const bn254 = require("./bn254.js");
@@ -238,6 +238,36 @@ describe("Grandfather seeds", function () {
             .to.be.rejectedWith(`BN254 key ${key}`);
     });
 
+    it("report the exit of a listed contract entry that oxend did not know, and give it no entry", async function () {
+        const map = await nodeMap();
+        const line = lineOf(map, nodes[1]);
+        const key = line.split(" ")[0];
+        const other = "ab".repeat(64);
+        await live(false);
+        await upgrade();
+        const result = await buildSeeds({ remote, rewards: rewards.target, nodeMap: map.replace(line + "\n", ""),
+                                          unknownToOxend: [key, other], cutoff });
+        expect(result.unknown).to.have.length(1);
+        expect(result.unknown[0]).to.include({ bn254: key, time: BigInt(cutoff + WINDOW - 6 * DAY), liquidated: false });
+        const hex = ethers.toBeHex(nodes[1].ed25519, 32);
+        expect([...result.seeds, ...result.expired, ...result.notSeeded].map((e) => e.ed25519Pubkey)).to.not.include(hex);
+        const list = formatList(result);
+        expect(list).to.include("Not seeded: contract entries that oxend did not know (1):");
+        expect(list).to.include(`  node ${result.unknown[0].id}  ${key}`);
+
+        // A key in neither the map nor the list still stops the script
+        await expect(buildSeeds({ remote, rewards: rewards.target, nodeMap: map.replace(line + "\n", ""),
+                                  unknownToOxend: [other], cutoff }))
+            .to.be.rejectedWith(`BN254 key ${key}`);
+    });
+
+    it("refuse a key that is both in the node map and among the entries that oxend did not know", async function () {
+        const map = await nodeMap();
+        const key = lineOf(map, nodes[1]).split(" ")[0];
+        await expect(buildSeeds({ remote, rewards: rewards.target, nodeMap: map, unknownToOxend: [key], cutoff }))
+            .to.be.rejectedWith(`keys both in the node map and among the entries that oxend did not know:\n  ${key}`);
+    });
+
     it("report a node whose operator beneficiary differs between oxend and the contract", async function () {
         const map = await nodeMap();
         const line = lineOf(map, nodes[0]);
@@ -286,6 +316,11 @@ describe("Grandfather seeds", function () {
         expect(text).to.include("at oxen block 2265358,\n# block hash " +
             "f9c47c1cbb6f7809f911496bff874a1acd86c46d9063866dafd3ef5332b1098e.\n");
         expect(MAINNET.grandfatherCutoff).to.equal(1797379200n);
+
+        // The contract entries that oxend did not know are, by definition, not in the map
+        const unknown = MAINNET.unknownToOxend.map((entry) => entry.bn254);
+        expect(new Set(unknown).size).to.equal(7);
+        for (const key of unknown) expect(nodes.has(key)).to.equal(false);
     });
 
     describe("mainnet cutoff", function () {
@@ -328,6 +363,11 @@ describe("Grandfather seeds", function () {
         it("rejects a BN254 key that is in it twice, naming the line", function () {
             expect(() => loadSnapshot(`${key("1")} ${ed("2")} ${address}\n${key("1")} ${ed("4")} ${address}\n`))
                 .to.throw(`node map line 2 repeats the BN254 key of line 1: ${key("1")}`);
+        });
+
+        it("has a list of entries that oxend did not know, one key per line", function () {
+            expect(loadKeyList(`# removed\n\n${key("1")}\n${key("2")}\n`)).to.deep.equal([key("1"), key("2")]);
+            expect(() => loadKeyList(`${key("1")}\n${ed("2")}\n`)).to.throw("key list line 2 is not a BN254 key");
         });
 
         it("rejects an Ed25519 public key that is in it twice, naming the line", function () {
