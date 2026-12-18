@@ -18,6 +18,8 @@ const BN254_LIQUIDATE =
 const HOUR = 3600;
 const DAY = 24 * HOUR;
 const FOLD_STAKE = 25_000n * 10n ** 18n;
+// The grandfather window that the upgrade sets
+const WINDOW = 45 * DAY;
 
 /** Sends JSON-RPC requests to the in-process network, as the script sends them to an endpoint. */
 const remote = (requests) => Promise.all(requests.map(({ method, params }) => network.provider.send(method, params)));
@@ -91,8 +93,8 @@ describe("Grandfather seeds", function () {
         { at: 1 * DAY + 2 * HOUR, register: 8, beneficiary: "owner" },
         { at: 1 * DAY + 5 * HOUR, exit: 8 },                           // leaves again once back
         { at: 1 * DAY + 6 * HOUR, exit: 7 },
-        { at: 15 * DAY, exit: 1 },                                      // not back; its window is still open
-        { at: 23 * DAY, register: 5, beneficiary: "owner", refused: true },     // back after its window
+        { at: WINDOW - 6 * DAY, exit: 1 },                              // not back; its window is still open
+        { at: WINDOW + 2 * DAY, register: 5, beneficiary: "owner", refused: true },  // back after its window
     ];
 
     // Lives through `history`; `upgraded` says whether the contract was upgraded at the cutoff, so
@@ -122,7 +124,7 @@ describe("Grandfather seeds", function () {
                 await (await remove(node, step.liquidate !== undefined, at)).wait();
             }
         }
-        await time.increaseTo(cutoff + 23 * DAY + HOUR);
+        await time.increaseTo(cutoff + WINDOW + 2 * DAY + HOUR);
     }
 
     async function entries() {
@@ -194,10 +196,9 @@ describe("Grandfather seeds", function () {
         const now = BigInt(await time.latest());
         expect(unexpired(seeded, now)).to.deep.equal(unexpired(native, now));
         // Each case of the history ends in the entry it should.
-        const day = BigInt(DAY);
-        const left = (offset) => [owner.address, BigInt(cutoff + offset) + 21n * day];
+        const left = (offset) => [owner.address, BigInt(cutoff + offset + WINDOW)];
         expect(native[0]).to.deep.equal([ethers.ZeroAddress, 0n]);                     // never left
-        expect(native[1]).to.deep.equal(left(15 * DAY));                                // still open
+        expect(native[1]).to.deep.equal(left(WINDOW - 6 * DAY));                                // still open
         expect(native[2]).to.deep.equal(left(HOUR));                                    // expired
         expect(native[3]).to.deep.equal([recipient.address, STAKED]);                   // came back
         expect(native[4]).to.deep.equal(left(3 * HOUR));                                // liquidated
@@ -222,7 +223,7 @@ describe("Grandfather seeds", function () {
             [2, 4, 5, 6, 8].map((i) => hex(nodes[i])));
         const list = formatList(result);
         expect(list).to.include(`${hex(nodes[2]).slice(2)}  ${owner.address}`);
-        expect(list).to.include(`its window ended ${new Date((cutoff + HOUR + 21 * DAY) * 1000).toISOString()
+        expect(list).to.include(`its window ended ${new Date((cutoff + HOUR + WINDOW) * 1000).toISOString()
             .replace("T", " ").replace(/\.000Z$/, " UTC")}, so it needs no entry`);
     });
 

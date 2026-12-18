@@ -170,7 +170,9 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
         foldStakingRequirement        = foldStakingRequirement_;
         claimLimits[foldToken_].limit = foldClaimThreshold_;
         grandfatherCutoff             = grandfatherCutoff_;
-        grandfatherWindow             = 21 days;
+        // A deregistered node's stake is locked for 30 days; 45 days lets its grandfathering outlast
+        // that penalty with time left to stake again.
+        grandfatherWindow             = 45 days;
 
         // NOTE: Only a proxy first deployed as v1 has a SESH claim limit and claims there to carry over
         if (_v1ClaimThreshold != 0)

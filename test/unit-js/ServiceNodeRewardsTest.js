@@ -189,6 +189,8 @@ describe("ServiceNodeRewards Contract Tests", function () {
         const UPDATE = "updateRewardsBalances(address,bytes,bytes32[6],uint64[])";
 
         const foldReq = staking_req * 10n ** 9n / 4n;
+        // The grandfather window that the upgrade sets, in seconds
+        const WINDOW = 45 * 24 * 3600;
         const node1 = setup.testNode(1);
         const node2 = setup.testNode(2);
         const node3 = setup.testNode(3);
@@ -292,14 +294,15 @@ describe("ServiceNodeRewards Contract Tests", function () {
             await exitNode(node1);
             const [beneficiary, expiry] = await rewards.grandfathered(node1.ed25519);
             expect(beneficiary).to.equal(owner.address);
-            expect(expiry).to.equal(BigInt(await time.latest()) + 21n * 24n * 3600n);
+            expect(expiry).to.equal(BigInt(await time.latest()) + BigInt(WINDOW));
+            expect(await rewards.grandfatherWindow()).to.equal(BigInt(WINDOW));
             await expect(rewards.connect(operator)[ADD](keyOf(node1), await pop(node1, operator.address), snParams(node1), []))
                 .to.be.revertedWithCustomError(rewards, "NotGrandfathered");
             await register(owner, node1);
 
-            // It stays grandfathered after re-staking: leaving 20 days later starts a new window, so it
-            // can come back after the first one has passed
-            await time.increase(20 * 24 * 3600);
+            // It stays grandfathered after re-staking: leaving a day before the window ends starts a new
+            // window, so it can come back after the first one has passed
+            await time.increase(WINDOW - 24 * 3600);
             await exitNode(node1);
             await time.increase(2 * 24 * 3600);
             await register(owner, node1);
@@ -307,7 +310,7 @@ describe("ServiceNodeRewards Contract Tests", function () {
             // ...until it misses the window
             await time.increase(3 * 3600);
             await exitNode(node1);
-            await time.increase(22 * 24 * 3600);
+            await time.increase(WINDOW + 24 * 3600);
             await expect(rewards[ADD](keyOf(node1), await pop(node1, owner.address), snParams(node1), []))
                 .to.be.revertedWithCustomError(rewards, "NotGrandfathered");
         });
@@ -512,8 +515,8 @@ describe("ServiceNodeRewards Contract Tests", function () {
                 await rewards.seedGrandfathered([seed(node2, owner.address, STAKED)]);
                 await time.increase(3 * 3600);
                 await exitNode(node2);
-                expect(await entryOf(node2)).to.deep.equal([owner.address, BigInt(await time.latest()) + 21n * day]);
-                await time.increase(20n * day);
+                expect(await entryOf(node2)).to.deep.equal([owner.address, BigInt(await time.latest()) + BigInt(WINDOW)]);
+                await time.increase(BigInt(WINDOW) - day);
                 await expect(register(owner, node2)).to.emit(rewards, "NewServiceNodeV3");
             });
 
@@ -586,7 +589,7 @@ describe("ServiceNodeRewards Contract Tests", function () {
             }
 
             // Node 1 was registered before the cutoff, so leaving lists it for its operator's
-            // beneficiary, `owner`, for 21 days
+            // beneficiary, `owner`, for the grandfather window
             async function exitNode1() {
                 await time.increase(3 * 3600);
                 await exitNode(node1);
@@ -629,7 +632,7 @@ describe("ServiceNodeRewards Contract Tests", function () {
                     .to.be.revertedWithCustomError(Jar, "NotGrandfathered").withArgs(node3.ed25519);
 
                 // Once its window has passed, node 1 can't come back either
-                await time.increase(22 * day);
+                await time.increase(WINDOW + day);
                 await expect(deployJar(operator))
                     .to.be.revertedWithCustomError(Jar, "NotGrandfathered").withArgs(node1.ed25519);
             });
@@ -666,7 +669,7 @@ describe("ServiceNodeRewards Contract Tests", function () {
                 const balances = () => Promise.all([owner, contributor, other].map(s => mockERC20.balanceOf(s.address)));
                 const before = await balances();
                 await contribute(jar, owner, quarter);
-                await time.increase(22 * day);
+                await time.increase(WINDOW + day);
 
                 // Contributions are still taken, so the one that fills the contract refunds everyone
                 await contribute(jar, contributor, quarter);
@@ -688,7 +691,7 @@ describe("ServiceNodeRewards Contract Tests", function () {
                 await contribute(jar, owner, quarter);
                 await contribute(jar, contributor, staking_req - quarter);
                 expect(await jar.status()).to.equal(2n); // WaitForFinalized
-                await time.increase(22 * day);
+                await time.increase(WINDOW + day);
                 const contributed = await mockERC20.balanceOf(contributor.address);
                 const finalize = await jar.connect(owner).finalize();
                 await expect(finalize).to.emit(jar, "RefundedNotGrandfathered").withArgs(node1.ed25519);
@@ -721,7 +724,7 @@ describe("ServiceNodeRewards Contract Tests", function () {
                 const jar = await deployJar(owner);
                 await contribute(jar, owner, quarter);
                 await contribute(jar, contributor, quarter);
-                await time.increase(22 * day);
+                await time.increase(WINDOW + day);
                 await jar.connect(contributor).withdrawContribution();
                 const reset = await jar.connect(owner).reset();
                 await expect(reset).to.emit(jar, "Reset");

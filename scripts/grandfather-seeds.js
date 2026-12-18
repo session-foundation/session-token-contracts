@@ -54,7 +54,7 @@ const prefetch = require('./fork-prefetch');
 /// The expiry of the entry of a node that is staked as a grandfathered node.
 const STAKED = 2n ** 64n - 1n;
 /// The window that the upgrade sets, used if the contract has not been upgraded yet.
-const DEFAULT_WINDOW = 21n * 24n * 60n * 60n;
+const DEFAULT_WINDOW = 45n * 24n * 60n * 60n;
 /// The most blocks that one eth_getLogs query for one event covers; the public Arbitrum One
 /// endpoint refuses wider ranges.
 const LOG_RANGE = 10_000_000;
