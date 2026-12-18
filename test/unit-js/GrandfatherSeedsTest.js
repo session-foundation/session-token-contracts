@@ -135,6 +135,13 @@ describe("Grandfather seeds", function () {
         return result;
     }
 
+    // Returns `all` with every entry that expired before `now` replaced by no entry: the script
+    // leaves those out, and the contract treats the two alike.
+    function unexpired(all, now) {
+        return Object.fromEntries(Object.entries(all).map(([index, [beneficiary, expiry]]) =>
+            [index, expiry !== STAKED && expiry < now ? [ethers.ZeroAddress, 0n] : [beneficiary, expiry]]));
+    }
+
     before(async function () {
         [owner, operator, recipient] = await ethers.getSigners();
         hasher = await setup.bn254Hasher();
@@ -188,7 +195,8 @@ describe("Grandfather seeds", function () {
         await live(true);
         const native = await entries();
 
-        expect(seeded).to.deep.equal(native);
+        const now = BigInt(await time.latest());
+        expect(unexpired(seeded, now)).to.deep.equal(unexpired(native, now));
         // Each case of the history ends in the entry it should.
         const day = BigInt(DAY);
         const left = (offset) => [owner.address, BigInt(cutoff + offset) + 21n * day];
@@ -202,6 +210,24 @@ describe("Grandfather seeds", function () {
         expect(native[7]).to.deep.equal([ethers.ZeroAddress, 0n]);                     // new after the cutoff
         expect(native[8]).to.deep.equal(left(DAY + 5 * HOUR));                          // came back, left again
         expect(list).to.include("which the upgraded contract would have refused");
+    });
+
+    it("list an entry whose window has ended, but leave it out of the seeds and the transaction", async function () {
+        const { serviceNodes, exitList } = await snapshot([nodes[4]]);
+        await live(false);
+        await upgrade();
+        const result = await buildSeeds({ remote, rewards: rewards.target, snapshot: serviceNodes, exitList, cutoff });
+        const hex = (node) => ethers.toBeHex(node.ed25519, 32);
+        const seededKeys = result.transactions.flatMap((tx) =>
+            rewards.interface.decodeFunctionData("seedGrandfathered", tx.data)[0].map((seed) => ethers.toBeHex(seed.ed25519Pubkey, 32)));
+        expect(seededKeys).to.deep.equal(result.seeds.map((seed) => seed.ed25519Pubkey));
+        expect(seededKeys).to.have.members([hex(nodes[1]), hex(nodes[3])]);
+        expect(result.expired.map((entry) => entry.ed25519Pubkey)).to.have.members(
+            [2, 4, 5, 6, 8].map((i) => hex(nodes[i])));
+        const list = formatList(result);
+        expect(list).to.include(`${hex(nodes[2]).slice(2)}  ${owner.address}`);
+        expect(list).to.include(`its window ended ${new Date((cutoff + HOUR + 21 * DAY) * 1000).toISOString()
+            .replace("T", " ").replace(/\.000Z$/, " UTC")}, so it needs no entry`);
     });
 
     it("stop at a node that left without being in oxend's list", async function () {

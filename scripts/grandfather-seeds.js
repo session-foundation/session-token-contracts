@@ -22,6 +22,11 @@
 // every node of those lists that is still in the contract, with the registration it had at the
 // cutoff, against the contract's record of it, and reports every difference.
 //
+// An entry whose window ended before the end block is listed but not seeded.  Leaving it out
+// changes nothing that the contract decides: an expired entry and a missing one refuse a SESH
+// registration alike, and a later exit of that node is decided by its registration time or a staked
+// entry, not by an expired one.
+//
 // It reads the chain only: it sends no transaction and needs no key.  The events are read up to
 // the end block, or up to the contract's upgrade if that comes first, since from then on the
 // upgraded contract records entries itself.
@@ -234,8 +239,9 @@ async function checkSnapshot(remote, rewards, snapshot, cutoff, blockTag, leftAf
  * Builds the seeds for the rewards proxy `rewards`, reading the chain through `remote` (a function
  * that sends JSON-RPC requests, `{ method, params }`, and returns their results in order).
  * `snapshot` and `exitList` are oxend's responses, `cutoff` the cutoff as a unix time, `endBlock`
- * the last block to read (default: the latest).  Returns the seeds, the keys considered and not
- * seeded, the consistency check's result and the owner's transactions.
+ * the last block to read (default: the latest).  Returns the seeds, the entries left out because
+ * their window ended before the end block, the other keys considered and not seeded, the
+ * consistency check's result and the owner's transactions.
  */
 async function buildSeeds({ remote, rewards, snapshot: snapshotJson, exitList, cutoff, endBlock, log = () => {} }) {
   rewards = ethers.getAddress(rewards);
@@ -244,6 +250,8 @@ async function buildSeeds({ remote, rewards, snapshot: snapshotJson, exitList, c
   const [latestHex] = await remote([{ method: 'eth_blockNumber', params: [] }]);
   const end = endBlock === undefined ? Number(BigInt(latestHex)) : Number(endBlock);
   const blockTag = ethers.toQuantity(end);
+  const [endHeader] = await remote([{ method: 'eth_getBlockByNumber', params: [blockTag, false] }]);
+  const endTime = BigInt(endHeader.timestamp);
   const cutoffBlock = await blockAtOrAfter(remote, cutoff, end);
   log(`cutoff ${date(cutoff)} is block ${cutoffBlock}; reading events to block ${end}`);
 
@@ -281,9 +289,12 @@ async function buildSeeds({ remote, rewards, snapshot: snapshotJson, exitList, c
   const owner = await read('owner');
 
   const keys = replay(snapshot, decoded, window);
-  const seeds = [], notSeeded = [];
+  const seeds = [], expired = [], notSeeded = [];
   for (const [ed25519, state] of [...keys.entries()].sort(([a], [b]) => (a < b ? -1 : 1))) {
-    if (state.entry) seeds.push({ ed25519Pubkey: '0x' + ed25519, beneficiary: state.entry.beneficiary, expiry: state.entry.expiry, history: state.history });
+    const listed = state.entry && { ed25519Pubkey: '0x' + ed25519, beneficiary: state.entry.beneficiary,
+                                    expiry: state.entry.expiry, history: state.history };
+    if (listed && listed.expiry < endTime) expired.push(listed);
+    else if (listed) seeds.push(listed);
     else notSeeded.push({ ed25519Pubkey: '0x' + ed25519, history: state.history });
   }
   const leftAfterCutoff = new Set(decoded.filter((e) => e.name === 'ServiceNodeExit').map((e) => {
@@ -305,7 +316,7 @@ async function buildSeeds({ remote, rewards, snapshot: snapshotJson, exitList, c
   }
   return {
     rewards, cutoff, cutoffBlock, endBlock: end, upgradeBlock: upgrade ? Number(upgrade[0]) : null, window,
-    snapshotNodes: snapshot.size, events: decoded.length, seeds, notSeeded, check, transactions,
+    endTime, snapshotNodes: snapshot.size, events: decoded.length, seeds, expired, notSeeded, check, transactions,
   };
 }
 
@@ -323,6 +334,12 @@ function formatList(result) {
     const expiry = seed.expiry === STAKED ? 'staked' : `expires ${date(seed.expiry)}`;
     lines.push(`  ${seed.ed25519Pubkey.slice(2)}  ${seed.beneficiary}  ${expiry}`);
     for (const line of seed.history) lines.push(`      ${line}`);
+  }
+  lines.push('', `Not seeded because the window ended before block ${result.endBlock} (${result.expired.length}):`);
+  for (const entry of result.expired) {
+    lines.push(`  ${entry.ed25519Pubkey.slice(2)}  ${entry.beneficiary}`);
+    for (const line of entry.history) lines.push(`      ${line}`);
+    lines.push(`      its window ended ${date(entry.expiry)}, so it needs no entry`);
   }
   lines.push('', `Considered and not seeded (${result.notSeeded.length}):`);
   for (const key of result.notSeeded) {
@@ -360,7 +377,8 @@ async function main() {
     log: console.error,
   });
   console.log(formatList(result));
-  const json = JSON.stringify(plain({ ...result, seeds: result.seeds.map(({ history, ...seed }) => ({ ...seed, reason: history })) }), null, 2);
+  const withReason = (entries) => entries.map(({ history, ...entry }) => ({ ...entry, reason: history }));
+  const json = JSON.stringify(plain({ ...result, seeds: withReason(result.seeds), expired: withReason(result.expired) }), null, 2);
   if (process.env.JSON_OUT) fs.writeFileSync(process.env.JSON_OUT, json + '\n');
   else console.log('\n' + json);
   if (result.check.mismatches.length) process.exitCode = 1;
