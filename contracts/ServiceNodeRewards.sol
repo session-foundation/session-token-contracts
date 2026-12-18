@@ -285,7 +285,10 @@ contract ServiceNodeRewards is Initializable, Ownable2StepUpgradeable, PausableU
 
     // Once `foldToken` is set, only grandfathered nodes stake SESH: nodes registered before
     // `grandfatherCutoff`, which may re-register within `grandfatherWindow` of leaving with the same
-    // operator beneficiary.
+    // operator beneficiary.  The right follows the operator's beneficiary and not the operator's
+    // address, which is where the stake comes from: a node staked from a token vesting contract can
+    // then be staked again from another source, as long as the operator's rewards are still paid to
+    // the same address.
     uint256 public grandfatherCutoff;
     uint256 public grandfatherWindow;
     struct Grandfathered {
