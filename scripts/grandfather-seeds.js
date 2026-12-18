@@ -16,11 +16,14 @@
 //
 // The nodes registered before the cutoff that leave after it are only known to the deployed
 // contract's exit events by their BN254 key, so their Ed25519 public keys and operator
-// beneficiaries come from oxend's node list at the cutoff: the results of `get_service_nodes` and
-// of `bls_exit_liquidation_list` at the last block before the cutoff.  An exit of a node registered
-// before the cutoff whose BN254 key is in neither list stops the script.  The script also compares
-// every node of those lists that is still in the contract, with the registration it had at the
-// cutoff, against the contract's record of it, and reports every difference.
+// beneficiaries come from a map of oxend's nodes at the last block before the cutoff, which
+// grandfather-map.js writes.  Each line of the map holds a node's BN254 key (128 hex characters,
+// X then Y), its Ed25519 public key (64 hex characters) and its operator's beneficiary (a 0x
+// address), separated by single spaces; blank lines and lines starting with `#` are ignored.  An
+// exit of a node registered before the cutoff whose BN254 key is not in the map stops the script.
+// The script also compares every node of the map that is still in the contract, with the
+// registration it had at the cutoff, against the contract's record of it, and reports every
+// difference.
 //
 // An entry whose window ended before the end block is listed but not seeded.  Leaving it out
 // changes nothing that the contract decides: an expired entry and a missing one refuse a SESH
@@ -31,14 +34,13 @@
 // the end block, or up to the contract's upgrade if that comes first, since from then on the
 // upgraded contract records entries itself.
 //
-//   SNAPSHOT=service_nodes.json EXIT_LIST=exit_list.json GRANDFATHER_CUTOFF=... SN_REWARDS=0x... \
+//   NODE_MAP=grandfather-map.txt GRANDFATHER_CUTOFF=... SN_REWARDS=0x... \
 //     npx hardhat run scripts/grandfather-seeds.js --network <network>
 //
 // Environment:
 //   SN_REWARDS          the ServiceNodeRewards proxy
 //   GRANDFATHER_CUTOFF  the cutoff, as a unix time
-//   SNAPSHOT            oxend's `get_service_nodes` JSON-RPC response at the cutoff
-//   EXIT_LIST           oxend's `bls_exit_liquidation_list` JSON-RPC response at the same block
+//   NODE_MAP            the map of oxend's nodes at the cutoff (see grandfather-map.js)
 //   END_BLOCK           optional: the last block to read events from (default: the latest)
 //   JSON_OUT            optional: a file to write the JSON result to (default: printed)
 //
@@ -88,26 +90,33 @@ const bn254Hex = ({ X, Y }) => ethers.toBeHex(X, 32).slice(2) + ethers.toBeHex(Y
 const date = (seconds) => new Date(Number(seconds) * 1000).toISOString().replace('T', ' ').replace(/\.000Z$/, ' UTC');
 
 /**
- * Returns oxend's nodes at the cutoff, from the `get_service_nodes` and `bls_exit_liquidation_list`
- * responses, by BN254 key: each with its Ed25519 public key (hex), its operator beneficiary (the
- * first contributor's beneficiary), and the list it came from.
+ * Returns the nodes of the node map `text` (see the header), by BN254 key: each with its Ed25519
+ * public key and its operator beneficiary, both as the map gives them, and its line in the map.
+ * Throws, naming the line, on a malformed line or a BN254 key or Ed25519 public key that is in the
+ * map twice.
  */
-function loadSnapshot(serviceNodes, exitList) {
+function loadSnapshot(text) {
   const nodes = new Map();
-  const add = (info, source) => {
-    const key = info.pubkey_bls.toLowerCase();
-    const contributors = info.contributors || [];
-    if (!/^[0-9a-f]{128}$/.test(key)) throw new Error(`${source} node ${info.service_node_pubkey}: bad pubkey_bls ${info.pubkey_bls}`);
-    if (contributors.length === 0) throw new Error(`${source} node ${info.service_node_pubkey} has no contributors`);
-    if (nodes.has(key)) throw new Error(`BN254 key ${key} is in the snapshot twice`);
-    nodes.set(key, {
-      ed25519: info.service_node_pubkey.toLowerCase(),
-      beneficiary: ethers.getAddress(contributors[0].beneficiary),
-      source,
-    });
-  };
-  for (const info of serviceNodes.result.service_node_states) add(info, 'get_service_nodes');
-  for (const entry of exitList.result) add(entry.info, `bls_exit_liquidation_list (${entry.type})`);
+  const lines = new Map();  // Ed25519 public key -> line number
+  text.split('\n').forEach((content, index) => {
+    const line = index + 1;
+    if (content.trim() === '' || content.startsWith('#')) return;
+    const fields = /^([0-9a-f]{128}) ([0-9a-f]{64}) (0x[0-9a-fA-F]{40})$/.exec(content);
+    if (!fields) throw new Error(`node map line ${line} is malformed: ${content}`);
+    const [, key, ed25519, address] = fields;
+    let beneficiary;
+    try {
+      beneficiary = ethers.getAddress(address);
+    } catch {
+      throw new Error(`node map line ${line} has an invalid address: ${content}`);
+    }
+    if (nodes.has(key))
+      throw new Error(`node map line ${line} repeats the BN254 key of line ${nodes.get(key).line}: ${key}`);
+    if (lines.has(ed25519))
+      throw new Error(`node map line ${line} repeats the Ed25519 public key of line ${lines.get(ed25519)}: ${ed25519}`);
+    nodes.set(key, { ed25519, beneficiary, line });
+    lines.set(ed25519, line);
+  });
   return nodes;
 }
 
@@ -144,7 +153,7 @@ async function getLogs(remote, address, event, from, to) {
  * `loadSnapshot` returns it), and returns every Ed25519 public key that the events concern, with
  * the entry that the upgraded contract would hold for it (or none) and its history, one line per
  * event.  Throws, naming them, if nodes registered before the cutoff that leave are missing from
- * the snapshot.
+ * the node map.
  */
 function replay(snapshot, events, window) {
   const keys = new Map();   // Ed25519 hex -> { entry, history }
@@ -199,14 +208,14 @@ function replay(snapshot, events, window) {
     }
   }
   if (missing.length)
-    throw new Error(`nodes registered before the cutoff that left are missing from the snapshot:\n  ${missing.join('\n  ')}`);
+    throw new Error(`nodes registered before the cutoff that left are missing from the node map:\n  ${missing.join('\n  ')}`);
   return keys;
 }
 
 /**
- * Compares every snapshot node that is still in the contract under its registration from before
- * the cutoff with the contract's record of it, at `blockTag`, and returns the differences, and the
- * snapshot nodes that are not in the contract at all.
+ * Compares every node of the node map that is still in the contract under its registration from
+ * before the cutoff with the contract's record of it, at `blockTag`, and returns the differences,
+ * and the nodes of the map that are not in the contract at all.
  */
 async function checkSnapshot(remote, rewards, snapshot, cutoff, blockTag, leftAfterCutoff) {
   const call = (data) => ({ method: 'eth_call', params: [{ to: rewards, data }, blockTag] });
@@ -219,7 +228,7 @@ async function checkSnapshot(remote, rewards, snapshot, cutoff, blockTag, leftAf
     .map((result) => REWARDS.decodeFunctionResult('serviceNodes', result)[0]);
   const mismatches = [];
   const notInContract = entries.filter((_, i) => ids[i] === 0n && !leftAfterCutoff.has(entries[i][1].ed25519))
-    .map(([, node]) => `${node.ed25519} (${node.source})`);
+    .map(([, node]) => `${node.ed25519} (node map line ${node.line})`);
   let compared = 0;
   present.forEach(([key, node, id], i) => {
     const sn = records[i];
@@ -238,15 +247,15 @@ async function checkSnapshot(remote, rewards, snapshot, cutoff, blockTag, leftAf
 /**
  * Builds the seeds for the rewards proxy `rewards`, reading the chain through `remote` (a function
  * that sends JSON-RPC requests, `{ method, params }`, and returns their results in order).
- * `snapshot` and `exitList` are oxend's responses, `cutoff` the cutoff as a unix time, `endBlock`
+ * `nodeMap` is the text of the node map, `cutoff` the cutoff as a unix time, `endBlock`
  * the last block to read (default: the latest).  Returns the seeds, the entries left out because
  * their window ended before the end block, the other keys considered and not seeded, the
  * consistency check's result and the owner's transactions.
  */
-async function buildSeeds({ remote, rewards, snapshot: snapshotJson, exitList, cutoff, endBlock, log = () => {} }) {
+async function buildSeeds({ remote, rewards, nodeMap, cutoff, endBlock, log = () => {} }) {
   rewards = ethers.getAddress(rewards);
   cutoff = BigInt(cutoff);
-  const snapshot = loadSnapshot(snapshotJson, exitList);
+  const snapshot = loadSnapshot(nodeMap);
   const [latestHex] = await remote([{ method: 'eth_blockNumber', params: [] }]);
   const end = endBlock === undefined ? Number(BigInt(latestHex)) : Number(endBlock);
   const blockTag = ethers.toQuantity(end);
@@ -370,8 +379,7 @@ async function main() {
   const result = await buildSeeds({
     remote,
     rewards: env('SN_REWARDS'),
-    snapshot: JSON.parse(fs.readFileSync(env('SNAPSHOT'), 'utf8')),
-    exitList: JSON.parse(fs.readFileSync(env('EXIT_LIST'), 'utf8')),
+    nodeMap: fs.readFileSync(env('NODE_MAP'), 'utf8'),
     cutoff: env('GRANDFATHER_CUTOFF'),
     endBlock: process.env.END_BLOCK,
     log: console.error,

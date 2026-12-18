@@ -2,7 +2,8 @@ const { expect } = require("chai");
 const { ethers, upgrades, network } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
 const { prepareUpgrades } = require("../../scripts/deploy-implementations.js");
-const { buildSeeds, formatList, STAKED } = require("../../scripts/grandfather-seeds.js");
+const { buildSeeds, formatList, loadSnapshot, STAKED } = require("../../scripts/grandfather-seeds.js");
+const { nodeMap: mapFromOxend } = require("../../scripts/grandfather-map.js");
 const bn254 = require("./bn254.js");
 const setup = require("./rewardsSetup.js");
 
@@ -50,26 +51,21 @@ describe("Grandfather seeds", function () {
         return rewards[liquidate ? BN254_LIQUIDATE : BN254_EXIT](bn254.pubkey(node.bn254Sk), timestamp, signature, []);
     }
 
-    // Returns oxend's view of the contract's nodes: the `get_service_nodes` response, with the
-    // nodes in `exiting` in the `bls_exit_liquidation_list` response instead.
-    async function snapshot(exiting = []) {
+    // Returns the node map of the contract's nodes, one line per node, as grandfather-map.js writes
+    // it from oxend's node list, with a comment and a blank line as a published map may have.
+    async function nodeMap() {
         const [ids] = await rewards.allServiceNodeIDs();
-        const states = [], exits = [];
+        const lines = ["# nodes at the cutoff", ""];
         for (const id of ids) {
             const sn = await rewards.serviceNodes(id);
-            const info = {
-                service_node_pubkey: ethers.toBeHex(sn.ed25519Pubkey, 32).slice(2),
-                pubkey_bls: ethers.toBeHex(sn.blsPubkey.X, 32).slice(2) + ethers.toBeHex(sn.blsPubkey.Y, 32).slice(2),
-                operator_address: sn.operator,
-                contributors: sn.contributors.map((c) => ({
-                    address: c.staker.addr, amount: ethers.toQuantity(c.stakedAmount), beneficiary: c.staker.beneficiary,
-                })),
-            };
-            if (exiting.some((node) => node.ed25519 === sn.ed25519Pubkey)) exits.push({ info, type: "exit" });
-            else states.push(info);
+            lines.push([ethers.toBeHex(sn.blsPubkey.X, 32).slice(2) + ethers.toBeHex(sn.blsPubkey.Y, 32).slice(2),
+                        ethers.toBeHex(sn.ed25519Pubkey, 32).slice(2), sn.contributors[0].staker.beneficiary].join(" "));
         }
-        return { serviceNodes: { result: { service_node_states: states } }, exitList: { result: exits } };
+        return lines.join("\n") + "\n";
     }
+
+    /** Returns the line of `map` for `node`. */
+    const lineOf = (map, node) => map.split("\n").find((line) => line.split(" ")[1] === ethers.toBeHex(node.ed25519, 32).slice(2));
 
     async function upgrade() {
         const plan = await prepareUpgrades({
@@ -175,12 +171,12 @@ describe("Grandfather seeds", function () {
     });
 
     it("are the entries of a contract upgraded at the cutoff", async function () {
-        const { serviceNodes, exitList } = await snapshot([nodes[4]]);
+        const map = await nodeMap();
         const snapshotCurrent = current;
 
         await live(false);
         await upgrade();
-        const result = await buildSeeds({ remote, rewards: rewards.target, snapshot: serviceNodes, exitList, cutoff });
+        const result = await buildSeeds({ remote, rewards: rewards.target, nodeMap: map, cutoff });
         expect(result.check.mismatches).to.deep.equal([]);
         expect(result.check.notInContract).to.deep.equal([]);
         for (const tx of result.transactions) await (await owner.sendTransaction({ to: tx.to, data: tx.data })).wait();
@@ -213,10 +209,10 @@ describe("Grandfather seeds", function () {
     });
 
     it("list an entry whose window has ended, but leave it out of the seeds and the transaction", async function () {
-        const { serviceNodes, exitList } = await snapshot([nodes[4]]);
+        const map = await nodeMap();
         await live(false);
         await upgrade();
-        const result = await buildSeeds({ remote, rewards: rewards.target, snapshot: serviceNodes, exitList, cutoff });
+        const result = await buildSeeds({ remote, rewards: rewards.target, nodeMap: map, cutoff });
         const hex = (node) => ethers.toBeHex(node.ed25519, 32);
         const seededKeys = result.transactions.flatMap((tx) =>
             rewards.interface.decodeFunctionData("seedGrandfathered", tx.data)[0].map((seed) => ethers.toBeHex(seed.ed25519Pubkey, 32)));
@@ -230,22 +226,74 @@ describe("Grandfather seeds", function () {
             .replace("T", " ").replace(/\.000Z$/, " UTC")}, so it needs no entry`);
     });
 
-    it("stop at a node that left without being in oxend's list", async function () {
-        const { serviceNodes, exitList } = await snapshot();
-        const key = serviceNodes.result.service_node_states.find((info) =>
-            BigInt("0x" + info.service_node_pubkey) === nodes[1].ed25519).pubkey_bls;
-        serviceNodes.result.service_node_states = serviceNodes.result.service_node_states.filter((info) => info.pubkey_bls !== key);
+    it("stop at a node that left without being in the node map", async function () {
+        const map = await nodeMap();
+        const line = lineOf(map, nodes[1]);
+        const key = line.split(" ")[0];
         await live(false);
-        await expect(buildSeeds({ remote, rewards: rewards.target, snapshot: serviceNodes, exitList, cutoff }))
+        await expect(buildSeeds({ remote, rewards: rewards.target, nodeMap: map.replace(line + "\n", ""), cutoff }))
             .to.be.rejectedWith(`BN254 key ${key}`);
     });
 
     it("report a node whose operator beneficiary differs between oxend and the contract", async function () {
-        const { serviceNodes, exitList } = await snapshot();
-        const info = serviceNodes.result.service_node_states.find((i) => BigInt("0x" + i.service_node_pubkey) === nodes[0].ed25519);
-        info.contributors[0].beneficiary = operator.address;
-        const result = await buildSeeds({ remote, rewards: rewards.target, snapshot: serviceNodes, exitList, cutoff });
+        const map = await nodeMap();
+        const line = lineOf(map, nodes[0]);
+        const changed = line.replace(owner.address, operator.address);
+        const result = await buildSeeds({ remote, rewards: rewards.target, nodeMap: map.replace(line, changed), cutoff });
         expect(result.check.mismatches).to.have.length(1);
         expect(result.check.mismatches[0]).to.include(`operator beneficiary ${owner.address}, oxend ${operator.address}`);
+    });
+
+    it("read a map made from oxend's get_service_nodes and bls_exit_liquidation_list responses", async function () {
+        // oxend's responses for the contract's nodes, with node 4 in the exit list, in the form oxend
+        // gives them (upper-case hex, addresses not checksummed, extra fields)
+        const [ids] = await rewards.allServiceNodeIDs();
+        const states = [], exits = [];
+        for (const id of ids) {
+            const sn = await rewards.serviceNodes(id);
+            const info = {
+                service_node_pubkey: ethers.toBeHex(sn.ed25519Pubkey, 32).slice(2).toUpperCase(),
+                pubkey_bls: (ethers.toBeHex(sn.blsPubkey.X, 32).slice(2) + ethers.toBeHex(sn.blsPubkey.Y, 32).slice(2)).toUpperCase(),
+                operator_address: sn.operator.toLowerCase(),
+                contributors: sn.contributors.map((c) => ({
+                    address: c.staker.addr, amount: ethers.toQuantity(c.stakedAmount), beneficiary: c.staker.beneficiary.toLowerCase(),
+                })),
+                active: true,
+            };
+            if (sn.ed25519Pubkey === nodes[4].ed25519) exits.push({ height: 1, info, type: "exit" });
+            else states.push(info);
+        }
+        const map = mapFromOxend({ result: { service_node_states: states } }, { result: exits });
+        const expected = (await nodeMap()).split("\n").filter((line) => line && !line.startsWith("#"))
+            .sort((a, b) => (a.split(" ")[1] < b.split(" ")[1] ? -1 : 1));
+        expect(map).to.equal(expected.join("\n") + "\n");
+        expect(loadSnapshot(map).size).to.equal(ids.length);
+    });
+
+    describe("node map", function () {
+        const key = (byte) => byte.repeat(128);
+        const ed = (byte) => byte.repeat(64);
+        const address = ethers.getAddress("0x" + "ab".repeat(20));
+
+        it("ignores comments and blank lines", function () {
+            const nodes = loadSnapshot(`# at block 1\n\n${key("1")} ${ed("2")} ${address}\n`);
+            expect([...nodes.entries()]).to.deep.equal([[key("1"), { ed25519: ed("2"), beneficiary: address, line: 3 }]]);
+        });
+
+        it("rejects a malformed line, naming it", function () {
+            expect(() => loadSnapshot(`${key("1")} ${ed("2")} ${address}\n${key("3")} ${ed("4")}\n`))
+                .to.throw("node map line 2 is malformed");
+            expect(() => loadSnapshot(`${key("1")}  ${ed("2")} ${address}\n`)).to.throw("node map line 1 is malformed");
+        });
+
+        it("rejects a BN254 key that is in it twice, naming the line", function () {
+            expect(() => loadSnapshot(`${key("1")} ${ed("2")} ${address}\n${key("1")} ${ed("4")} ${address}\n`))
+                .to.throw(`node map line 2 repeats the BN254 key of line 1: ${key("1")}`);
+        });
+
+        it("rejects an Ed25519 public key that is in it twice, naming the line", function () {
+            expect(() => loadSnapshot(`${key("1")} ${ed("2")} ${address}\n${key("3")} ${ed("2")} ${address}\n`))
+                .to.throw(`node map line 2 repeats the Ed25519 public key of line 1: ${ed("2")}`);
+        });
     });
 });
