@@ -39,10 +39,10 @@
 //
 // Environment:
 //   SN_REWARDS          the ServiceNodeRewards proxy
-//   GRANDFATHER_CUTOFF  the cutoff, as a unix time; on Arbitrum One, by default the mainnet cutoff
-//                       1797379200 (2026-12-16 00:00:00 UTC)
+//   GRANDFATHER_CUTOFF  the cutoff, as a unix time; on Arbitrum One it is optional, defaults to the
+//                       mainnet cutoff in mainnet.js and may not differ from it
 //   NODE_MAP            the map of oxend's nodes at the cutoff (see grandfather-map.js); on
-//                       Arbitrum One, by default scripts/grandfather-map-mainnet.txt
+//                       Arbitrum One, by default the committed mainnet map named in mainnet.js
 //   END_BLOCK           optional: the last block to read events from (default: the latest)
 //   JSON_OUT            optional: a file to write the JSON result to (default: printed)
 //
@@ -50,13 +50,9 @@
 // chain.
 
 const fs = require('fs');
-const path = require('path');
 const { ethers } = require('ethers');
 const prefetch = require('./fork-prefetch');
-
-/// The mainnet defaults: Arbitrum One's chain ID, the grandfather cutoff and the committed map of
-/// oxend's nodes at the last oxen block before it.
-const MAINNET = { chainId: 42161n, cutoff: '1797379200', nodeMap: path.join(__dirname, 'grandfather-map-mainnet.txt') };
+const { MAINNET, grandfatherCutoff } = require('./mainnet');
 
 /// The expiry of the entry of a node that is staked as a grandfathered node.
 const STAKED = 2n ** 64n - 1n;
@@ -384,17 +380,16 @@ async function main() {
     ? prefetch.remoteBatch(hre.network.config.url, { log: console.error })
     : async (requests) => Promise.all(requests.map(({ method, params }) => hre.network.provider.send(method, params)));
   const [chainId] = await remote([{ method: 'eth_chainId', params: [] }]);
-  const mainnet = BigInt(chainId) === MAINNET.chainId;
-  const setting = (name, fallback) => {
-    if (process.env[name] || !mainnet) return env(name);
-    console.error(`${name} not set: using the mainnet default ${fallback}`);
-    return fallback;
-  };
+  let nodeMap = process.env.NODE_MAP;
+  if (!nodeMap && BigInt(chainId) === MAINNET.chainId) {
+    nodeMap = MAINNET.nodeMap;
+    console.error(`NODE_MAP not set: using the mainnet map ${nodeMap}`);
+  }
   const result = await buildSeeds({
     remote,
     rewards: env('SN_REWARDS'),
-    nodeMap: fs.readFileSync(setting('NODE_MAP', MAINNET.nodeMap), 'utf8'),
-    cutoff: setting('GRANDFATHER_CUTOFF', MAINNET.cutoff),
+    nodeMap: fs.readFileSync(nodeMap || env('NODE_MAP'), 'utf8'),
+    cutoff: grandfatherCutoff(chainId, process.env.GRANDFATHER_CUTOFF, console.error),
     endBlock: process.env.END_BLOCK,
     log: console.error,
   });
@@ -413,4 +408,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { buildSeeds, formatList, loadSnapshot, replay, STAKED, DEFAULT_WINDOW, MAINNET };
+module.exports = { buildSeeds, formatList, loadSnapshot, replay, STAKED, DEFAULT_WINDOW };

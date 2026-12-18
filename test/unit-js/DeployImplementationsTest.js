@@ -6,7 +6,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const { deployLinkedLibraries } = require("../../scripts/linking");
-const { checkPreconditions, prepareUpgrades, verifyAll, rehearseUpgrade, checkManifestIsolation, prefetchForkState,
+const { readConfig, checkPreconditions, prepareUpgrades, verifyAll, rehearseUpgrade, checkManifestIsolation, prefetchForkState,
         OLD_REWARDS_ABI, OLD_POOL_ABI, OLD_FACTORY_ABI } = require("../../scripts/deploy-implementations.js");
 const prefetch = require("../../scripts/fork-prefetch.js");
 const http = require("http");
@@ -386,6 +386,31 @@ describe("Rehearsing the upgrade", function () {
         await (await deployer.sendTransaction({ to: deployer.address, value: 0 })).wait();
         await network.provider.send("hardhat_setBalance", [deployer.address, "0x0"]);
         await expect(rehearseUpgrade(config, { deployer, log: quiet })).to.be.rejectedWith("has balance 0 and 1 transactions");
+    });
+});
+
+describe("The upgrade's settings", function () {
+    const SETTINGS = {
+        SN_REWARDS: "0x" + "11".repeat(20), FACTORY: "0x" + "22".repeat(20), FOLD_TOKEN: "0x" + "33".repeat(20),
+        FOLD_STAKING_REQUIREMENT: "1", FOLD_CLAIM_THRESHOLD: "2", FOLD_POOL_RATE: "3", SESH_SWAP: "0x" + "44".repeat(20),
+    };
+    let saved;
+
+    beforeEach(function () {
+        saved = { ...process.env };
+        Object.assign(process.env, SETTINGS);
+        delete process.env.GRANDFATHER_CUTOFF;
+    });
+
+    afterEach(function () {
+        for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name];
+        Object.assign(process.env, saved);
+    });
+
+    it("require the grandfather cutoff on a network other than Arbitrum One", async function () {
+        await expect(readConfig()).to.be.rejectedWith("GRANDFATHER_CUTOFF must be set");
+        process.env.GRANDFATHER_CUTOFF = "1234";
+        expect((await readConfig()).cutoff).to.equal(1234n);
     });
 });
 

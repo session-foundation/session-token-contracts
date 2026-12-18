@@ -47,11 +47,14 @@
 // Environment:
 //   SN_REWARDS                     the ServiceNodeRewards proxy
 //   FACTORY                        the ServiceNodeContributionFactory proxy
-//   FOLD_TOKEN                      the token new nodes stake
-//   FOLD_STAKING_REQUIREMENT  its staking requirement, in atomic units
-//   FOLD_CLAIM_THRESHOLD      the most of it claimable per claim cycle, in atomic units
-//   FOLD_POOL_RATE            its pool payout rate (see RewardRatePool.Currency)
-//   GRANDFATHER_CUTOFF             unix time before which registered nodes may re-stake SESH
+//   FOLD_TOKEN                     the token new nodes stake
+//   FOLD_STAKING_REQUIREMENT       its staking requirement, in atomic units
+//   FOLD_CLAIM_THRESHOLD           the most of it claimable per claim cycle, in atomic units
+//   FOLD_POOL_RATE                 its pool payout rate (see RewardRatePool.Currency)
+//   GRANDFATHER_CUTOFF             unix time before which registered nodes may re-stake SESH; on
+//                                  Arbitrum One (for a dry run, a fork of it) it is optional,
+//                                  defaults to the mainnet cutoff in mainnet.js and may not differ
+//                                  from it
 //   SESH_SWAP                      the swap that turns a SESH liquidation penalty into FOLD;
 //                                  in a dry run, "mock" deploys a MockTokenSwap on the fork instead
 //   REWARDS_CONTRACT, POOL_CONTRACT  optional contract names to deploy, for networks that run the
@@ -84,6 +87,7 @@ const hre = require('hardhat');
 const { ethers, upgrades, network } = hre;
 const { deployLinkedLibraries, LINKED_LIBRARIES } = require('./linking');
 const prefetch = require('./fork-prefetch');
+const { grandfatherCutoff } = require('./mainnet');
 const { refuseLocalNetwork } = require('./explorer');
 
 const REWARDS_NAME = 'contracts/ServiceNodeRewards.sol:ServiceNodeRewards';
@@ -789,7 +793,7 @@ async function readConfig() {
     requirement: BigInt(env('FOLD_STAKING_REQUIREMENT')),
     claimThreshold: BigInt(env('FOLD_CLAIM_THRESHOLD')),
     poolRate: BigInt(env('FOLD_POOL_RATE')),
-    cutoff: BigInt(env('GRANDFATHER_CUTOFF')),
+    cutoff: grandfatherCutoff((await ethers.provider.getNetwork()).chainId, process.env.GRANDFATHER_CUTOFF, console.log),
     swap: process.env.DRY_RUN === '1' && process.env.SESH_SWAP === 'mock' ? 'mock' : ethers.getAddress(env('SESH_SWAP')),
     rewardsContract: process.env.REWARDS_CONTRACT,
     poolContract: process.env.POOL_CONTRACT,
@@ -851,5 +855,5 @@ if (require.main === module) {
   });
 }
 
-module.exports = { checkPreconditions, prepareUpgrades, verifyAll, rehearseUpgrade, checkManifestIsolation, prefetchForkState, OLD_REWARDS_ABI,
+module.exports = { readConfig, checkPreconditions, prepareUpgrades, verifyAll, rehearseUpgrade, checkManifestIsolation, prefetchForkState, OLD_REWARDS_ABI,
                    OLD_POOL_ABI, OLD_FACTORY_ABI };

@@ -3,7 +3,8 @@ const { ethers, upgrades, network } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
 const { prepareUpgrades } = require("../../scripts/deploy-implementations.js");
 const fs = require("fs");
-const { buildSeeds, formatList, loadSnapshot, STAKED, MAINNET } = require("../../scripts/grandfather-seeds.js");
+const { buildSeeds, formatList, loadSnapshot, STAKED } = require("../../scripts/grandfather-seeds.js");
+const { MAINNET, grandfatherCutoff } = require("../../scripts/mainnet.js");
 const { nodeMap: mapFromOxend } = require("../../scripts/grandfather-map.js");
 const bn254 = require("./bn254.js");
 const setup = require("./rewardsSetup.js");
@@ -284,7 +285,28 @@ describe("Grandfather seeds", function () {
         expect(new Set([...nodes.values()].map((node) => node.ed25519)).size).to.equal(1247);
         expect(text).to.include("at oxen block 2265358,\n# block hash " +
             "f9c47c1cbb6f7809f911496bff874a1acd86c46d9063866dafd3ef5332b1098e.\n");
-        expect(MAINNET.cutoff).to.equal("1797379200");
+        expect(MAINNET.grandfatherCutoff).to.equal(1797379200n);
+    });
+
+    describe("mainnet cutoff", function () {
+        it("is the default on Arbitrum One", function () {
+            const logged = [];
+            expect(grandfatherCutoff(42161n, undefined, (line) => logged.push(line))).to.equal(1797379200n);
+            expect(grandfatherCutoff("0xa4b1", "")).to.equal(1797379200n);
+            expect(logged).to.deep.equal(["GRANDFATHER_CUTOFF not set: using the mainnet cutoff 1797379200"]);
+            expect(grandfatherCutoff(42161n, "1797379200")).to.equal(1797379200n);
+        });
+
+        it("may not be changed on Arbitrum One", function () {
+            expect(() => grandfatherCutoff(42161n, "1797379201"))
+                .to.throw("GRANDFATHER_CUTOFF 1797379201 differs from the mainnet cutoff 1797379200: the cutoff and the " +
+                          "committed node map go together, and are changed in scripts/mainnet.js");
+        });
+
+        it("must be given on another network", function () {
+            expect(() => grandfatherCutoff(31337n, undefined)).to.throw("GRANDFATHER_CUTOFF must be set");
+            expect(grandfatherCutoff(31337n, "123")).to.equal(123n);
+        });
     });
 
     describe("node map", function () {
