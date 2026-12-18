@@ -2,7 +2,8 @@ const { expect } = require("chai");
 const { ethers, upgrades, network } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
 const { prepareUpgrades } = require("../../scripts/deploy-implementations.js");
-const { buildSeeds, formatList, loadSnapshot, STAKED } = require("../../scripts/grandfather-seeds.js");
+const fs = require("fs");
+const { buildSeeds, formatList, loadSnapshot, STAKED, MAINNET } = require("../../scripts/grandfather-seeds.js");
 const { nodeMap: mapFromOxend } = require("../../scripts/grandfather-map.js");
 const bn254 = require("./bn254.js");
 const setup = require("./rewardsSetup.js");
@@ -264,11 +265,26 @@ describe("Grandfather seeds", function () {
             if (sn.ed25519Pubkey === nodes[4].ed25519) exits.push({ height: 1, info, type: "exit" });
             else states.push(info);
         }
-        const map = mapFromOxend({ result: { service_node_states: states } }, { result: exits });
+        const hash = "ab".repeat(32);
+        const map = mapFromOxend({ result: { height: 1234, block_hash: hash, service_node_states: states } }, { result: exits });
         const expected = (await nodeMap()).split("\n").filter((line) => line && !line.startsWith("#"))
             .sort((a, b) => (a.split(" ")[1] < b.split(" ")[1] ? -1 : 1));
-        expect(map).to.equal(expected.join("\n") + "\n");
+        expect(map.split("\n").filter((line) => line && !line.startsWith("#"))).to.deep.equal(expected);
+        expect(map).to.include(`at oxen block 1234,\n# block hash ${hash}.\n`);
+        expect(map).to.include(`# ${ids.length - 1} nodes from oxend's node list and 1 removed nodes awaiting exit`);
         expect(loadSnapshot(map).size).to.equal(ids.length);
+        expect(() => mapFromOxend({ result: { service_node_states: states } }, { result: exits }))
+            .to.throw("no height or block_hash");
+    });
+
+    it("include the mainnet map at the last oxen block before the cutoff", function () {
+        const text = fs.readFileSync(MAINNET.nodeMap, "utf8");
+        const nodes = loadSnapshot(text);
+        expect(nodes.size).to.equal(1247);
+        expect(new Set([...nodes.values()].map((node) => node.ed25519)).size).to.equal(1247);
+        expect(text).to.include("at oxen block 2265358,\n# block hash " +
+            "f9c47c1cbb6f7809f911496bff874a1acd86c46d9063866dafd3ef5332b1098e.\n");
+        expect(MAINNET.cutoff).to.equal("1797379200");
     });
 
     describe("node map", function () {

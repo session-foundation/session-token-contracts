@@ -39,8 +39,10 @@
 //
 // Environment:
 //   SN_REWARDS          the ServiceNodeRewards proxy
-//   GRANDFATHER_CUTOFF  the cutoff, as a unix time
-//   NODE_MAP            the map of oxend's nodes at the cutoff (see grandfather-map.js)
+//   GRANDFATHER_CUTOFF  the cutoff, as a unix time; on Arbitrum One, by default the mainnet cutoff
+//                       1797379200 (2026-12-16 00:00:00 UTC)
+//   NODE_MAP            the map of oxend's nodes at the cutoff (see grandfather-map.js); on
+//                       Arbitrum One, by default scripts/grandfather-map-mainnet.txt
 //   END_BLOCK           optional: the last block to read events from (default: the latest)
 //   JSON_OUT            optional: a file to write the JSON result to (default: printed)
 //
@@ -48,8 +50,13 @@
 // chain.
 
 const fs = require('fs');
+const path = require('path');
 const { ethers } = require('ethers');
 const prefetch = require('./fork-prefetch');
+
+/// The mainnet defaults: Arbitrum One's chain ID, the grandfather cutoff and the committed map of
+/// oxend's nodes at the last oxen block before it.
+const MAINNET = { chainId: 42161n, cutoff: '1797379200', nodeMap: path.join(__dirname, 'grandfather-map-mainnet.txt') };
 
 /// The expiry of the entry of a node that is staked as a grandfathered node.
 const STAKED = 2n ** 64n - 1n;
@@ -376,11 +383,18 @@ async function main() {
   const remote = hre.network.config.url && !['hardhat', 'localhost'].includes(hre.network.name)
     ? prefetch.remoteBatch(hre.network.config.url, { log: console.error })
     : async (requests) => Promise.all(requests.map(({ method, params }) => hre.network.provider.send(method, params)));
+  const [chainId] = await remote([{ method: 'eth_chainId', params: [] }]);
+  const mainnet = BigInt(chainId) === MAINNET.chainId;
+  const setting = (name, fallback) => {
+    if (process.env[name] || !mainnet) return env(name);
+    console.error(`${name} not set: using the mainnet default ${fallback}`);
+    return fallback;
+  };
   const result = await buildSeeds({
     remote,
     rewards: env('SN_REWARDS'),
-    nodeMap: fs.readFileSync(env('NODE_MAP'), 'utf8'),
-    cutoff: env('GRANDFATHER_CUTOFF'),
+    nodeMap: fs.readFileSync(setting('NODE_MAP', MAINNET.nodeMap), 'utf8'),
+    cutoff: setting('GRANDFATHER_CUTOFF', MAINNET.cutoff),
     endBlock: process.env.END_BLOCK,
     log: console.error,
   });
@@ -399,4 +413,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { buildSeeds, formatList, loadSnapshot, replay, STAKED, DEFAULT_WINDOW };
+module.exports = { buildSeeds, formatList, loadSnapshot, replay, STAKED, DEFAULT_WINDOW, MAINNET };
