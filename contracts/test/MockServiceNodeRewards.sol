@@ -36,8 +36,8 @@ contract MockServiceNodeRewards is Ownable {
         return _maxContributors;
     }
 
-    // SESH only: no new token, so contribution contracts take any node
-    function newToken() external pure returns (IERC20) {
+    // SESH only: no FOLD, so contribution contracts take any node
+    function foldToken() external pure returns (IERC20) {
         return IERC20(address(0));
     }
 
@@ -49,15 +49,36 @@ contract MockServiceNodeRewards is Ownable {
     ) external {
     }
 
+    function validateProofOfPossession(
+        bytes32[3] calldata blsPubkey,
+        bytes32[6] calldata blsSignature,
+        address caller,
+        uint256 serviceNodePubkey
+    ) external view {
+    }
+
     function addBLSPublicKey(
         BN256G1.G1Point calldata pubkey,
         IServiceNodeRewards.BLSSignatureParams calldata,
         IServiceNodeRewards.ServiceNodeParams calldata,
         IServiceNodeRewards.Contributor[] calldata contributors
     ) public {
+        _serviceNodes[nextServiceNodeID].blsPubkey = pubkey;
+        addServiceNode(contributors);
+    }
+
+    function addBLSPublicKeySESH(
+        bytes32[3] calldata,
+        bytes32[6] calldata,
+        IServiceNodeRewards.ServiceNodeParams calldata,
+        IServiceNodeRewards.Contributor[] calldata contributors
+    ) public {
+        addServiceNode(contributors);
+    }
+
+    function addServiceNode(IServiceNodeRewards.Contributor[] calldata contributors) private {
         _serviceNodes[nextServiceNodeID].operator = msg.sender;
         _serviceNodes[nextServiceNodeID].deposit = stakingRequirement;
-        _serviceNodes[nextServiceNodeID].blsPubkey = pubkey;
 
         // Initialize the contributors array for the service node
         uint256 contributorsLength = contributors.length;

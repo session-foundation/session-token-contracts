@@ -31,7 +31,7 @@ describe("RewardRatePool Contract Tests", function () {
         serviceNodeRewards = await ServiceNodeRewards.deploy(mockERC20, STAKING_TEST_AMNT);
 
         // NOTE: Set the serviceNodeRewards contract as the recipient of rewards
-        RewardRatePool = await ethers.getContractFactory("RewardRatePool");
+        RewardRatePool = await ethers.getContractFactory("contracts/RewardRatePool.sol:RewardRatePool");
         rewardRatePool = await upgrades.deployProxy(RewardRatePool, [await serviceNodeRewards.getAddress(), await mockERC20.getAddress()]);
     });
 

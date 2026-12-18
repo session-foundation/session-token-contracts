@@ -69,6 +69,14 @@ contract RewardRatePool is Initializable, Ownable2StepUpgradeable, IRewardRatePo
     IERC20[] private _currencies;
     mapping(IERC20 token => Currency) public currencyInfo;
 
+    /// @notice Locks the initialisers of the implementation contract itself, so that only a proxy
+    /// that uses it can be initialised.  Without this, anyone could initialise the bare
+    /// implementation and become its owner.
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor() {
+        _disableInitializers();
+    }
+
     /**
      * @dev Sets the initial beneficiary and SESH token address.
      * @param _beneficiary Address that will receive the payouts.

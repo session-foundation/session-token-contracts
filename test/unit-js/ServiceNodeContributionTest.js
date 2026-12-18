@@ -12,19 +12,24 @@ const SN_CONTRIB_Status_OpenForPublicContrib   = 1n;
 const SN_CONTRIB_Status_WaitForFinalized       = 2n;
 const SN_CONTRIB_Status_Finalized              = 3n;
 
+// The keys and signatures are arbitrary values in the BLS12-381 encodings, because the mock rewards
+// contract does not check them.
 const BLS_NODES =
 [
   {
-    blsPubkey: {
-      X: BigInt("0x28852e6bd8fc98305370c1636e35d3b1fe30cb5d79e5392b1238f18a1f60a1ed"),
-      Y: BigInt("0x1d0a9ed200fc6762ce53b42d6c9173a11c233a8e41d634ec7014c00ebb5ed4b0"),
-    },
-    blsSig: {
-      sigs0: BigInt("0x27ceb4fb24b0cb43c55af0ce2f6463e6d14ec1c7f9edbad7c00fbb31a38e3d53"),
-      sigs1: BigInt("0x2386070cdd9a315241a8d351e2185addc042ad36aca524ad93a7862ac452b9a1"),
-      sigs2: BigInt("0x2170a69f683f44baabf1c590e6c5863a0d30b84d50144cb2f8cc8cb105fad7e9"),
-      sigs3: BigInt("0x0d9e3b16e83584504b5a597e98cfa76f9d7487878b6a03677beed56fe7a1ba39"),
-    },
+    blsPubkey: [
+      "0x28852e6bd8fc98305370c1636e35d3b1fe30cb5d79e5392b1238f18a1f60a1ed",
+      "0x1d0a9ed200fc6762ce53b42d6c9173a11c233a8e41d634ec7014c00ebb5ed4b0",
+      "0x27ceb4fb24b0cb43c55af0ce2f6463e6d14ec1c7f9edbad7c00fbb31a38e3d53",
+    ],
+    blsSig: [
+      "0x2386070cdd9a315241a8d351e2185addc042ad36aca524ad93a7862ac452b9a1",
+      "0x2170a69f683f44baabf1c590e6c5863a0d30b84d50144cb2f8cc8cb105fad7e9",
+      "0x0d9e3b16e83584504b5a597e98cfa76f9d7487878b6a03677beed56fe7a1ba39",
+      "0x28852e6bd8fc98305370c1636e35d3b1fe30cb5d79e5392b1238f18a1f60a1ed",
+      "0x1d0a9ed200fc6762ce53b42d6c9173a11c233a8e41d634ec7014c00ebb5ed4b0",
+      "0x27ceb4fb24b0cb43c55af0ce2f6463e6d14ec1c7f9edbad7c00fbb31a38e3d53",
+    ],
     snParams: {
       serviceNodePubkey: BigInt("0x3621a81c1ef05d48fc9be9dd590ab0869a70fa751e40d8fbebdb0d90e285dbd8"),
       serviceNodeSignature1: BigInt("0x9812e9d91f4e468c56f77fdbb6735b50c2c3590055efb38f26796a4630d4da42"),
@@ -41,16 +46,19 @@ const BLS_NODES =
     ]
   },
   {
-    blsPubkey: {
-      X: BigInt("0x137e85cd37748f14247358e0e44612210aa5fa27a8fbf28ad340c55767f15d2c"),
-      Y: BigInt("0x18edb0ca60f8acb2632f940b18ac6ca4600f10f2b266c9d6c5e20124ede3bb8b"),
-    },
-    blsSig: {
-      sigs0: BigInt("0x1d041dfbf3d6c94c4d171f53faae08fdf1124d9a4286e5d54dcc243e88a96a4f"),
-      sigs1: BigInt("0x161c04dbf785039cdf5fea0f78a5b481f4daa7049b39a5fdec0a6e735ff09775"),
-      sigs2: BigInt("0x26337d0059f0df7311a968162a7c2951aaa3bfc22213f88167ca06777d8f6469"),
-      sigs3: BigInt("0x13149ba06fd741964f0068e4691b20417d221d9742ded83ab1db5d2ecb5129d5"),
-    },
+    blsPubkey: [
+      "0x137e85cd37748f14247358e0e44612210aa5fa27a8fbf28ad340c55767f15d2c",
+      "0x18edb0ca60f8acb2632f940b18ac6ca4600f10f2b266c9d6c5e20124ede3bb8b",
+      "0x1d041dfbf3d6c94c4d171f53faae08fdf1124d9a4286e5d54dcc243e88a96a4f",
+    ],
+    blsSig: [
+      "0x161c04dbf785039cdf5fea0f78a5b481f4daa7049b39a5fdec0a6e735ff09775",
+      "0x26337d0059f0df7311a968162a7c2951aaa3bfc22213f88167ca06777d8f6469",
+      "0x13149ba06fd741964f0068e4691b20417d221d9742ded83ab1db5d2ecb5129d5",
+      "0x137e85cd37748f14247358e0e44612210aa5fa27a8fbf28ad340c55767f15d2c",
+      "0x18edb0ca60f8acb2632f940b18ac6ca4600f10f2b266c9d6c5e20124ede3bb8b",
+      "0x1d041dfbf3d6c94c4d171f53faae08fdf1124d9a4286e5d54dcc243e88a96a4f",
+    ],
     snParams: {
       serviceNodePubkey: BigInt("0x60a9ab78cf2f4fd0389ca6044c340583089d7aaf85cfa3f273145d9188698c84"),
       serviceNodeSignature1: BigInt("0xd345006a1d3c05e78acf5009518654ccee0e91a3c283f3318ad8038ef39efda0"),
@@ -137,7 +145,7 @@ describe("ServiceNodeContribution Contract Tests", function () {
     before(async function () {
         seshTokenContractFactory      = await ethers.getContractFactory("MockERC20");
         snRewardsContractFactory      = await ethers.getContractFactory("MockServiceNodeRewards");
-        snContributionContractFactory = await linkedFactory("ServiceNodeContributionFactory");
+        snContributionContractFactory = await linkedFactory("contracts/ServiceNodeContributionFactory.sol:ServiceNodeContributionFactory");
 
         const [owner, operator] = await ethers.getSigners();
     });
@@ -159,11 +167,11 @@ describe("ServiceNodeContribution Contract Tests", function () {
         const [owner, operator] = await ethers.getSigners();
         const node = BLS_NODES[0];
         await expect(snContributionFactory.connect(operator)
-                                          .deploy(node.blsPubkey,
-                                                  node.blsSig,
-                                                  node.snParams,
-                                                  node.reserved,
-                                                  false /*manualFinalize*/)).to.emit(snContributionFactory, 'NewServiceNodeContributionContract');
+                                          .deploySESH(node.blsPubkey,
+                                                      node.blsSig,
+                                                      node.snParams,
+                                                      node.reserved,
+                                                      false /*manualFinalize*/)).to.emit(snContributionFactory, 'NewServiceNodeContributionContractV2');
     });
 
     describe("Deploy a contribution contract", function () {
@@ -177,21 +185,21 @@ describe("ServiceNodeContribution Contract Tests", function () {
             // NOTE: Deploy the contract
             const node = BLS_NODES[0];
             const tx = await snContributionFactory.connect(snOperator)
-                                                  .deploy(node.blsPubkey,
-                                                          node.blsSig,
-                                                          node.snParams,
-                                                          node.reserved,
-                                                          false /*manualFinalize*/);
+                                                  .deploySESH(node.blsPubkey,
+                                                              node.blsSig,
+                                                              node.snParams,
+                                                              node.reserved,
+                                                              false /*manualFinalize*/);
 
             // NOTE: Get TX logs to determine contract address
             const receipt                  = await tx.wait();
-            const event                    = getContractEvent(receipt.logs, "NewServiceNodeContributionContract");
+            const event                    = getContractEvent(receipt.logs, "NewServiceNodeContributionContractV2");
 
             expect(event).not.to.be.undefined;
 
             // NOTE: Get deployed contract address
             snContributionAddress = event.args[0]; // This should be the address of the newly deployed contract
-            snContribution        = await ethers.getContractAt("ServiceNodeContribution", snContributionAddress);
+            snContribution        = await ethers.getContractAt("contracts/ServiceNodeContribution.sol:ServiceNodeContribution", snContributionAddress);
         });
 
          describe("Minimum contribution tests", function () {
@@ -425,6 +433,81 @@ describe("ServiceNodeContribution Contract Tests", function () {
 
                  await expect(await snContribution.getContributions()).to.deep.equal(
                          [[snOperator.address], /*beneficiary*/ [snOperator.address], [BigInt(STAKING_TEST_AMNT / 4 + 9_000000000)]])
+             });
+
+             describe("Beneficiaries of top-ups", function () {
+                 let contributor, beneficiaryB, beneficiaryC;
+
+                 // Makes `contributor`'s first contribution, of the minimum, with beneficiary B
+                 async function contributeWithB() {
+                     const minContribution = await snContribution.minimumContribution();
+                     await seshToken.transfer(contributor, TEST_AMNT);
+                     await seshToken.connect(contributor).approve(snContribution, TEST_AMNT);
+                     await expect(snContribution.connect(contributor).contributeFunds(minContribution, beneficiaryB.address))
+                           .to.emit(snContribution, "NewContribution")
+                           .withArgs(contributor.address, beneficiaryB.address, minContribution);
+                 }
+
+                 async function beneficiaryOf(address) {
+                     const [addrs, beneficiaries] = await snContribution.getContributions();
+                     return beneficiaries[addrs.indexOf(address)];
+                 }
+
+                 beforeEach(async function () {
+                     [, contributor, beneficiaryB, beneficiaryC] = await ethers.getSigners();
+                 });
+
+                 it("keeps the beneficiary on a top-up with the zero address", async function () {
+                     await contributeWithB();
+                     const topup = BigInt(1_000000000);
+                     await expect(snContribution.connect(contributor).contributeFunds(topup, beneficiaryData))
+                           .to.emit(snContribution, "NewContribution")
+                           .withArgs(contributor.address, beneficiaryB.address, topup)
+                           .and.not.to.emit(snContribution, "UpdateStakerBeneficiary");
+                     expect(await beneficiaryOf(contributor.address)).to.equal(beneficiaryB.address);
+                 });
+
+                 it("registers the node with the beneficiary kept by a zero-address top-up that fills it", async function () {
+                     await contributeWithB();
+                     const remaining = BigInt(STAKING_TEST_AMNT) - await snContribution.totalContribution();
+                     await expect(snContribution.connect(contributor).contributeFunds(remaining, beneficiaryData))
+                           .to.emit(snContribution, "Finalized");
+                     expect(await snContribution.status()).to.equal(SN_CONTRIB_Status_Finalized);
+                     const node = await snRewards.serviceNodes(1);
+                     expect(node.contributors.map((c) => [c.staker.addr, c.staker.beneficiary])).to.deep.equal([
+                         [snOperator.address, snOperator.address],
+                         [contributor.address, beneficiaryB.address],
+                     ]);
+                 });
+
+                 it("changes the beneficiary on a top-up with another beneficiary", async function () {
+                     await contributeWithB();
+                     const topup = BigInt(1_000000000);
+                     await expect(snContribution.connect(contributor).contributeFunds(topup, beneficiaryC.address))
+                           .to.emit(snContribution, "UpdateStakerBeneficiary")
+                           .withArgs(contributor.address, beneficiaryC.address)
+                           .and.to.emit(snContribution, "NewContribution")
+                           .withArgs(contributor.address, beneficiaryC.address, topup);
+                     expect(await beneficiaryOf(contributor.address)).to.equal(beneficiaryC.address);
+                 });
+
+                 it("makes the contributor its own beneficiary on a first contribution with the zero address", async function () {
+                     const minContribution = await snContribution.minimumContribution();
+                     await seshToken.transfer(contributor, minContribution);
+                     await seshToken.connect(contributor).approve(snContribution, minContribution);
+                     await expect(snContribution.connect(contributor).contributeFunds(minContribution, beneficiaryData))
+                           .to.emit(snContribution, "NewContribution")
+                           .withArgs(contributor.address, contributor.address, minContribution);
+                     expect(await beneficiaryOf(contributor.address)).to.equal(contributor.address);
+                 });
+
+                 it("makes the contributor its own beneficiary on updateBeneficiary with the zero address", async function () {
+                     await contributeWithB();
+                     await expect(snContribution.connect(contributor).updateBeneficiary(beneficiaryData))
+                           .to.emit(snContribution, "UpdateStakerBeneficiary")
+                           .withArgs(contributor.address, contributor.address);
+                     expect(await beneficiaryOf(contributor.address)).to.equal(contributor.address);
+                 });
              });
 
              describe("Should be able to have multiple contributors w/min contribution", async function () {
@@ -928,16 +1011,16 @@ describe("ServiceNodeContribution Contract Tests", function () {
             [snOperator, reservedContributor1, reservedContributor2, reservedContributor3] = await ethers.getSigners();
             const node = BLS_NODES[0];
             let tx = await snContributionFactory.connect(snOperator)
-                                                .deploy(node.blsPubkey,
-                                                        node.blsSig,
-                                                        node.snParams,
-                                                        [],
-                                                        false /*manualFinalize*/);
+                                                .deploySESH(node.blsPubkey,
+                                                            node.blsSig,
+                                                            node.snParams,
+                                                            [],
+                                                            false /*manualFinalize*/);
 
             const receipt = await tx.wait();
-            const event = getContractEvent(receipt.logs, "NewServiceNodeContributionContract");
+            const event = getContractEvent(receipt.logs, "NewServiceNodeContributionContractV2");
             snContributionAddress = event.args[0];
-            snContribution = await ethers.getContractAt("ServiceNodeContribution", snContributionAddress);
+            snContribution = await ethers.getContractAt("contracts/ServiceNodeContribution.sol:ServiceNodeContribution", snContributionAddress);
 
             ownerContribution = await snContribution.minimumContribution();
             await seshToken.transfer(snOperator, TEST_AMNT);
@@ -1076,16 +1159,16 @@ describe("ServiceNodeContribution Contract Tests", function () {
 
             const node = BLS_NODES[0];
             const tx = await snContributionFactory.connect(snOperator)
-                                                  .deploy(node.blsPubkey,
-                                                          node.blsSig,
-                                                          node.snParams,
-                                                          reservedContributors,
-                                                          false /*manualFinalize*/);
+                                                  .deploySESH(node.blsPubkey,
+                                                              node.blsSig,
+                                                              node.snParams,
+                                                              reservedContributors,
+                                                              false /*manualFinalize*/);
 
             const receipt         = await tx.wait();
-            const event           = getContractEvent(receipt.logs, "NewServiceNodeContributionContract");
+            const event           = getContractEvent(receipt.logs, "NewServiceNodeContributionContractV2");
             snContributionAddress = event.args[0];
-            snContribution        = await ethers.getContractAt("ServiceNodeContribution", snContributionAddress);
+            snContribution        = await ethers.getContractAt("contracts/ServiceNodeContribution.sol:ServiceNodeContribution", snContributionAddress);
 
             await seshToken.transfer(snOperator, TEST_AMNT);
             await seshToken.connect(snOperator).approve(snContributionAddress, ownerContribution);
@@ -1275,16 +1358,16 @@ describe("ServiceNodeContribution Contract Tests", function () {
             // Deploy the contract
             const node = BLS_NODES[0];
             const tx = await snContributionFactory.connect(snOperator)
-                                                  .deploy(oldNode.blsPubkey,
-                                                          oldNode.blsSig,
-                                                          oldNode.snParams,
-                                                          [],
-                                                          false /*manualFinalize*/);
+                                                  .deploySESH(oldNode.blsPubkey,
+                                                              oldNode.blsSig,
+                                                              oldNode.snParams,
+                                                              [],
+                                                              false /*manualFinalize*/);
 
             const receipt = await tx.wait();
-            const event = getContractEvent(receipt.logs, "NewServiceNodeContributionContract");
+            const event = getContractEvent(receipt.logs, "NewServiceNodeContributionContractV2");
             const snContributionAddress = event.args[0];
-            snContribution = await ethers.getContractAt("ServiceNodeContribution", snContributionAddress);
+            snContribution = await ethers.getContractAt("contracts/ServiceNodeContribution.sol:ServiceNodeContribution", snContributionAddress);
 
             // Contribute operator funds
             const minContribution = await snContribution.minimumContribution();
@@ -1311,9 +1394,7 @@ describe("ServiceNodeContribution Contract Tests", function () {
                                                       newNode.snParams.serviceNodeSignature1,
                                                       newNode.snParams.serviceNodeSignature2)).to.not.be.reverted;
 
-            const blsPubkey = await snContribution.blsPubkey();
-            expect(blsPubkey.X).to.equal(newNode.blsPubkey.X);
-            expect(blsPubkey.Y).to.equal(newNode.blsPubkey.Y);
+            expect(await snContribution.blsPubkey()).to.deep.equal(newNode.blsPubkey);
 
             const params = await snContribution.serviceNodeParams();
             expect(params.serviceNodePubkey).to.equal(newNode.snParams.serviceNodePubkey);
@@ -1414,9 +1495,7 @@ describe("ServiceNodeContribution Contract Tests", function () {
                                                       newNode.snParams.serviceNodeSignature1,
                                                       newNode.snParams.serviceNodeSignature2)).to.not.be.reverted;
 
-            const blsPubkey = await snContribution.blsPubkey();
-            expect(blsPubkey.X).to.equal(newNode.blsPubkey.X);
-            expect(blsPubkey.Y).to.equal(newNode.blsPubkey.Y);
+            expect(await snContribution.blsPubkey()).to.deep.equal(newNode.blsPubkey);
 
             const params = await snContribution.serviceNodeParams();
             expect(params.fee).to.equal(0);

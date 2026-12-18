@@ -9,15 +9,16 @@ import "./ServiceNodeContribution.sol";
 library ServiceNodeContributionDeployer {
     function deploy(address stakingRewardsContract,
                     uint256 maxContributors,
-                    BN256G1.G1Point calldata key,
-                    IServiceNodeRewards.BLSSignatureParams calldata sig,
+                    bytes32[3] calldata key,
+                    bytes32[6] calldata sig,
                     IServiceNodeRewards.ServiceNodeParams calldata params,
                     IServiceNodeRewards.ReservedContributor[] calldata reserved,
                     address operator,
+                    address admin,
                     bool manualFinalize,
-                    bool inNewToken
+                    bool inFold
     ) external returns (ServiceNodeContribution) {
         return new ServiceNodeContribution(stakingRewardsContract, maxContributors, key, sig, params,
-                                           reserved, operator, manualFinalize, inNewToken);
+                                           reserved, operator, admin, manualFinalize, inFold);
     }
 }

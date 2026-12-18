@@ -6,7 +6,7 @@
 // global scope, and execute the script.
 const hre = require("hardhat");
 const chalk = require('chalk')
-const { linkedFactory, LINKED_LIBRARIES } = require('./linking');
+const { LINKED_LIBRARIES } = require('./linking');
 
 async function deployTestnetContracts(tokenName, tokenSymbol, args = {}, verify = true, local_devnet = false) {
     args.TOKEN_NAME   = tokenName;
@@ -55,27 +55,39 @@ async function deployContracts(args = {}, verify = true) {
         }
     }
 
-    // Get signers.  A second account, when there is one, deploys the helper contracts, so the
-    // contract addresses that the oxen-core devnet and the C++ tests expect don't change.
+    // A second account, on a network that has one, deploys the linked libraries of the rewards
+    // contract and the contribution factory, so that the libraries do not use up the owner's
+    // nonces.  The contracts that the owner deploys then keep the addresses that they had before
+    // the libraries existed: a local devnet and the C++ tests expect the rewards contract at its
+    // address.
     const signers = await ethers.getSigners();
     [owner] = signers;
-    const helperDeployer = signers[1] ?? owner;
+    const libraryDeployer = signers[1] ?? owner;
 
     // The pool's beneficiary is set below, once ServiceNodeRewards exists
-    const rewardPoolFactoryName = mainnet ? "RewardRatePool" : "TestnetRewardRatePool";
+    const rewardPoolFactoryName = mainnet ? "contracts/RewardRatePool.sol:RewardRatePool" : "TestnetRewardRatePool";
     RewardRatePool = await ethers.getContractFactory(rewardPoolFactoryName);
     rewardRatePool = await upgrades.deployProxy(RewardRatePool, [ethers.ZeroAddress, await tokenContract.getAddress()]);
 
     await tokenContract.transfer(rewardRatePool, POOL_INITIAL);
 
-    // Deploy the ServiceNodeRewards contract
+    // Deploy the ServiceNodeRewards contract.  The contracts under contracts/test/legacy have the
+    // same names as the current contracts, so those names have to be given in full.
     let serviceNodeRewardsDeployContract;
     if (mainnet) {
-        serviceNodeRewardsDeployContract = "ServiceNodeRewards";
+        serviceNodeRewardsDeployContract = "contracts/ServiceNodeRewards.sol:ServiceNodeRewards";
     } else {
         serviceNodeRewardsDeployContract = local_devnet ? "LocalDevnetServiceNodeRewards" : "TestnetServiceNodeRewards";
     }
-    ServiceNodeRewardsMaster = await linkedFactory(serviceNodeRewardsDeployContract, helperDeployer);
+
+    // The rewards contract verifies signatures and maintains its node list through a linked
+    // library, which keeps the contract under the code size limit, so the library has to be
+    // deployed before the contract.
+    const rewardsLib = await (await ethers.getContractFactory("ServiceNodeRewardsLib", libraryDeployer)).deploy();
+    await rewardsLib.waitForDeployment();
+    const rewardsLibraries = { ServiceNodeRewardsLib: await rewardsLib.getAddress() };
+
+    ServiceNodeRewardsMaster = await ethers.getContractFactory(serviceNodeRewardsDeployContract, { libraries: rewardsLibraries });
 
     serviceNodeRewards = await upgrades.deployProxy(ServiceNodeRewardsMaster,[
         await tokenContract.getAddress(),  // token address
@@ -88,7 +100,14 @@ async function deployContracts(args = {}, verify = true) {
     ], LINKED_LIBRARIES);
     await serviceNodeRewards.waitForDeployment();
 
-    snContributionContractFactory = await linkedFactory("ServiceNodeContributionFactory", helperDeployer);
+    // The contribution factory deploys contribution contracts through a linked library, which
+    // holds their code because the factory cannot hold it within the code size limit.
+    const contributionDeployer = await (await ethers.getContractFactory("ServiceNodeContributionDeployer", libraryDeployer)).deploy();
+    await contributionDeployer.waitForDeployment();
+    const factoryLibraries = { ServiceNodeContributionDeployer: await contributionDeployer.getAddress() };
+
+    snContributionContractFactory = await ethers.getContractFactory("contracts/ServiceNodeContributionFactory.sol:ServiceNodeContributionFactory",
+                                                                    { libraries: factoryLibraries });
     snContributionFactory         = await upgrades.deployProxy(snContributionContractFactory,
                                                                [await serviceNodeRewards.getAddress()],
                                                                LINKED_LIBRARIES);
@@ -104,6 +123,12 @@ async function deployContracts(args = {}, verify = true) {
     )
     console.log(
         '  ',
+        chalk.cyan(`Service Node Rewards Library`),
+        'deployed to:',
+        chalk.greenBright(rewardsLibraries.ServiceNodeRewardsLib),
+    )
+    console.log(
+        '  ',
         chalk.cyan(`Service Node Rewards Contract`),
         'deployed to:',
         chalk.greenBright(await serviceNodeRewards.getAddress()),
@@ -113,6 +138,12 @@ async function deployContracts(args = {}, verify = true) {
         chalk.cyan(`Reward Rate Pool Contract`),
         'deployed to:',
         chalk.greenBright(await rewardRatePool.getAddress()),
+    )
+    console.log(
+        '  ',
+        chalk.cyan(`Service Node Contribution Deployer Library`),
+        'deployed to:',
+        chalk.greenBright(factoryLibraries.ServiceNodeContributionDeployer),
     )
     console.log(
         '  ',
@@ -148,11 +179,30 @@ async function deployContracts(args = {}, verify = true) {
           });
       } catch (error) {}
 
+      console.log(chalk.yellow("\n--- Verifying ServiceNodeRewardsLib ---\n"));
+      try {
+          await hre.run("verify:verify", {
+              address: rewardsLibraries.ServiceNodeRewardsLib,
+              constructorArguments: [],
+              force: true,
+          });
+      } catch (error) {}
+
       console.log(chalk.yellow("\n--- Verifying serviceNodeRewards ---\n"));
       serviceNodeRewards.waitForDeployment();
       try {
           await hre.run("verify:verify", {
               address: await serviceNodeRewards.getAddress(),
+              constructorArguments: [],
+              libraries: rewardsLibraries,
+              force: true,
+          });
+      } catch (error) {}
+
+      console.log(chalk.yellow("\n--- Verifying ServiceNodeContributionDeployer ---\n"));
+      try {
+          await hre.run("verify:verify", {
+              address: factoryLibraries.ServiceNodeContributionDeployer,
               constructorArguments: [],
               force: true,
           });
@@ -164,6 +214,7 @@ async function deployContracts(args = {}, verify = true) {
           await hre.run("verify:verify", {
               address: await snContributionFactory.getAddress(),
               constructorArguments: [],
+              libraries: factoryLibraries,
               force: true,
           });
       } catch (error) {}

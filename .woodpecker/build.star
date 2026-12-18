@@ -39,6 +39,6 @@ def main(ctx):
             "pnpm deploy-local",
             "cmake -S test/cpp -B test/cpp/build -G Ninja",
             "cmake --build test/cpp/build --parallel 6 --verbose",
-            "ctest --test-dir test/cpp/build -VV --repeat until-pass:2",
+            "ctest --test-dir test/cpp/build -VV",
         ]),
     ]
