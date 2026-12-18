@@ -454,6 +454,113 @@ describe("ServiceNodeRewards Contract Tests", function () {
                 .withArgs(foldReq, foldReq * 2n);
         });
 
+        describe("Seeding grandfathered nodes", function () {
+            const day = 24n * 3600n;
+            const STAKED = 2n ** 64n - 1n;
+            const seed = (node, beneficiary, expiry) => ({ ed25519Pubkey: node.ed25519, entry: { beneficiary, expiry } });
+            const entryOf = async (node) => [...await rewards.grandfathered(node.ed25519)];
+
+            beforeEach(async function () {
+                await mockERC20.transfer(operator.address, staking_req * 2n);
+                await mockERC20.connect(operator).approve(await rewards.getAddress(), staking_req * 2n);
+                await mockERC20.approve(await rewards.getAddress(), staking_req * 2n);
+            });
+
+            it("is only for the owner", async function () {
+                await expect(rewards.connect(operator).seedGrandfathered([seed(node2, operator.address, STAKED)]))
+                    .to.be.revertedWithCustomError(rewards, "OwnableUnauthorizedAccount")
+                    .withArgs(operator.address);
+            });
+
+            it("lets a node seeded to expire later register in SESH for the same beneficiary until then", async function () {
+                const expiry = BigInt(await time.latest()) + day;
+                await rewards.seedGrandfathered([seed(node2, operator.address, expiry)]);
+                expect(await entryOf(node2)).to.deep.equal([operator.address, expiry]);
+
+                await expect(rewards[ADD](keyOf(node2), await pop(node2, owner.address), snParams(node2), []))
+                    .to.be.revertedWithCustomError(rewards, "NotGrandfathered")
+                    .withArgs(node2.ed25519);
+                await expect(register(operator, node2)).to.emit(rewards, "NewServiceNodeV3");
+                expect(await entryOf(node2)).to.deep.equal([operator.address, STAKED]);
+            });
+
+            it("refuses a node seeded to expire once it has expired", async function () {
+                const expiry = BigInt(await time.latest()) + day;
+                await rewards.seedGrandfathered([seed(node2, operator.address, expiry)]);
+                await time.increaseTo(expiry + 1n);
+                await expect(rewards.connect(operator)[ADD](keyOf(node2), await pop(node2, operator.address), snParams(node2), []))
+                    .to.be.revertedWithCustomError(rewards, "NotGrandfathered")
+                    .withArgs(node2.ed25519);
+            });
+
+            it("lists a node seeded as staked, registered after the cutoff, when it leaves", async function () {
+                // A contract without FOLD registers any node in SESH; FOLD is then added with a
+                // cutoff before node 2's registration, as for a node that registered in the
+                // deployed contract after the cutoff.
+                const fresh = await deployFresh();
+                await fresh.start();
+                await switchEmpty(fresh);
+                rewards = fresh;
+                active = [];
+                const cutoff = await time.latest();
+                await mockERC20.approve(await fresh.getAddress(), staking_req * 2n);
+                await register(owner, node2);
+                rewards = await upgrades.upgradeProxy(fresh, Rewards, { ...LINKED_LIBRARIES, call: { fn: "initializeV2",
+                    args: [await token.getAddress(), foldReq, foldReq * 10n, cutoff] } });
+                expect((await rewards.serviceNodes(1)).addedTimestamp).to.be.greaterThan(cutoff);
+
+                await rewards.seedGrandfathered([seed(node2, owner.address, STAKED)]);
+                await time.increase(3 * 3600);
+                await exitNode(node2);
+                expect(await entryOf(node2)).to.deep.equal([owner.address, BigInt(await time.latest()) + 21n * day]);
+                await time.increase(20n * day);
+                await expect(register(owner, node2)).to.emit(rewards, "NewServiceNodeV3");
+            });
+
+            it("lists no node registered after the cutoff that is not seeded as staked when it leaves", async function () {
+                const fresh = await deployFresh();
+                await fresh.start();
+                await switchEmpty(fresh);
+                rewards = fresh;
+                active = [];
+                const cutoff = await time.latest();
+                await mockERC20.approve(await fresh.getAddress(), staking_req * 2n);
+                await register(owner, node2);
+                rewards = await upgrades.upgradeProxy(fresh, Rewards, { ...LINKED_LIBRARIES, call: { fn: "initializeV2",
+                    args: [await token.getAddress(), foldReq, foldReq * 10n, cutoff] } });
+
+                await time.increase(3 * 3600);
+                await exitNode(node2);
+                expect(await entryOf(node2)).to.deep.equal([ethers.ZeroAddress, 0n]);
+            });
+
+            it("overwrites an entry, and cancels it with an expiry of zero", async function () {
+                const expiry = BigInt(await time.latest()) + day;
+                await rewards.seedGrandfathered([seed(node2, operator.address, expiry)]);
+                await rewards.seedGrandfathered([seed(node2, owner.address, expiry + day)]);
+                expect(await entryOf(node2)).to.deep.equal([owner.address, expiry + day]);
+                await rewards.seedGrandfathered([seed(node2, owner.address, 0n)]);
+                expect(await entryOf(node2)).to.deep.equal([owner.address, 0n]);
+                await expect(rewards[ADD](keyOf(node2), await pop(node2, owner.address), snParams(node2), []))
+                    .to.be.revertedWithCustomError(rewards, "NotGrandfathered")
+                    .withArgs(node2.ed25519);
+            });
+
+            it("seeds several entries in one call", async function () {
+                const expiry = BigInt(await time.latest()) + day;
+                const node4 = setup.testNode(4);
+                await rewards.seedGrandfathered([
+                    seed(node2, operator.address, expiry),
+                    seed(node3, owner.address, STAKED),
+                    seed(node4, contributor.address, expiry + 1n),
+                ]);
+                expect(await entryOf(node2)).to.deep.equal([operator.address, expiry]);
+                expect(await entryOf(node3)).to.deep.equal([owner.address, STAKED]);
+                expect(await entryOf(node4)).to.deep.equal([contributor.address, expiry + 1n]);
+                await expect(register(operator, node2)).to.emit(rewards, "NewServiceNodeV3");
+            });
+        });
+
         describe("Contribution contracts", function () {
             const day = 24 * 3600;
             const quarter = staking_req / 4n;
