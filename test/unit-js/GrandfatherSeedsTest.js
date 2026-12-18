@@ -1,0 +1,225 @@
+const { expect } = require("chai");
+const { ethers, upgrades, network } = require("hardhat");
+const { time } = require("@nomicfoundation/hardhat-network-helpers");
+const { prepareUpgrades } = require("../../scripts/deploy-implementations.js");
+const { buildSeeds, formatList, STAKED } = require("../../scripts/grandfather-seeds.js");
+const bn254 = require("./bn254.js");
+const setup = require("./rewardsSetup.js");
+
+const LEGACY_REWARDS = "contracts/test/legacy/ServiceNodeRewards.sol:ServiceNodeRewards";
+const LEGACY_POOL = "contracts/test/legacy/RewardRatePool.sol:RewardRatePool";
+const LEGACY_FACTORY = "contracts/test/legacy/ServiceNodeContributionFactory.sol:ServiceNodeContributionFactory";
+const BN254_ADD =
+    "addBLSPublicKey((uint256,uint256),(uint256,uint256,uint256,uint256),(uint256,uint256,uint256,uint16),((address,address),uint256)[])";
+const BN254_EXIT = "exitBLSPublicKeyWithSignature((uint256,uint256),uint256,(uint256,uint256,uint256,uint256),uint64[])";
+const BN254_LIQUIDATE =
+    "liquidateBLSPublicKeyWithSignature((uint256,uint256),uint256,(uint256,uint256,uint256,uint256),uint64[])";
+const HOUR = 3600;
+const DAY = 24 * HOUR;
+const FOLD_STAKE = 25_000n * 10n ** 18n;
+
+/** Sends JSON-RPC requests to the in-process network, as the script sends them to an endpoint. */
+const remote = (requests) => Promise.all(requests.map(({ method, params }) => network.provider.send(method, params)));
+
+// The script's seeds are checked against the contract's own records: one deployment of the
+// deployed contracts lives through a history from the cutoff on, is then upgraded and seeded from
+// the script's output, and a second one lives through the same history after being upgraded at
+// the cutoff.  The grandfather entries of the two must be the same.
+describe("Grandfather seeds", function () {
+    this.timeout(0);
+    let owner, operator, recipient;
+    let token, fold, pool, rewards, factory, swap, hasher, cutoff, snapshotId;
+    let current;  // the nodes in the contract, which sign for the network
+
+    const nodes = Array.from({ length: 10 }, (_, i) => setup.testNode(i));
+    const solo = (address, beneficiary) =>
+        [{ staker: { addr: address, beneficiary }, stakedAmount: setup.STAKING_REQUIREMENT }];
+
+    async function register(node, contributors) {
+        const pop = await bn254.proofOfPossession(hasher, rewards, node.bn254Sk, owner.address, node.ed25519);
+        const tx = await rewards[BN254_ADD](bn254.pubkey(node.bn254Sk), pop, [node.ed25519, 1, 2, 0], contributors);
+        current.push(node);
+        return tx;
+    }
+
+    async function remove(node, liquidate, timestamp) {
+        const tag = liquidate ? await rewards.liquidateTag() : await rewards.exitTag();
+        const signature = await bn254.sign(hasher, rewards, current.map((n) => n.bn254Sk),
+                                           bn254.removalMessage(tag, node.bn254Sk, timestamp));
+        current = current.filter((n) => n !== node);
+        return rewards[liquidate ? BN254_LIQUIDATE : BN254_EXIT](bn254.pubkey(node.bn254Sk), timestamp, signature, []);
+    }
+
+    // Returns oxend's view of the contract's nodes: the `get_service_nodes` response, with the
+    // nodes in `exiting` in the `bls_exit_liquidation_list` response instead.
+    async function snapshot(exiting = []) {
+        const [ids] = await rewards.allServiceNodeIDs();
+        const states = [], exits = [];
+        for (const id of ids) {
+            const sn = await rewards.serviceNodes(id);
+            const info = {
+                service_node_pubkey: ethers.toBeHex(sn.ed25519Pubkey, 32).slice(2),
+                pubkey_bls: ethers.toBeHex(sn.blsPubkey.X, 32).slice(2) + ethers.toBeHex(sn.blsPubkey.Y, 32).slice(2),
+                operator_address: sn.operator,
+                contributors: sn.contributors.map((c) => ({
+                    address: c.staker.addr, amount: ethers.toQuantity(c.stakedAmount), beneficiary: c.staker.beneficiary,
+                })),
+            };
+            if (exiting.some((node) => node.ed25519 === sn.ed25519Pubkey)) exits.push({ info, type: "exit" });
+            else states.push(info);
+        }
+        return { serviceNodes: { result: { service_node_states: states } }, exitList: { result: exits } };
+    }
+
+    async function upgrade() {
+        const plan = await prepareUpgrades({
+            rewardsProxy: rewards.target, factoryProxy: factory.target, foldToken: fold.target,
+            requirement: FOLD_STAKE, claimThreshold: FOLD_STAKE, poolRate: 151n, cutoff: BigInt(cutoff), swap: swap.target,
+        });
+        for (const tx of plan.transactions) await (await owner.sendTransaction({ to: tx.to, data: tx.data })).wait();
+        rewards = await ethers.getContractAt("contracts/ServiceNodeRewards.sol:ServiceNodeRewards", rewards.target);
+    }
+
+    // The history after the cutoff, in seconds after it.  `refused` marks the registrations that a
+    // contract upgraded at the cutoff refuses, because the node is not grandfathered for them.
+    const history = [
+        { at: 1 * HOUR, exit: 2 },                                    // not back; its window ends before the upgrade
+        { at: 2 * HOUR, exit: 5 },
+        { at: 3 * HOUR, liquidate: 4 },
+        { at: 4 * HOUR, exit: 3 },
+        { at: 5 * HOUR, exit: 6 },
+        { at: 6 * HOUR, exit: 8 },
+        { at: 7 * HOUR, register: 7, beneficiary: "owner", refused: true },     // a new node
+        { at: 1 * DAY, register: 3, beneficiary: "recipient" },                  // back in time
+        { at: 1 * DAY + 1 * HOUR, register: 6, beneficiary: "operator", refused: true }, // another beneficiary
+        { at: 1 * DAY + 2 * HOUR, register: 8, beneficiary: "owner" },
+        { at: 1 * DAY + 5 * HOUR, exit: 8 },                           // leaves again once back
+        { at: 1 * DAY + 6 * HOUR, exit: 7 },
+        { at: 15 * DAY, exit: 1 },                                      // not back; its window is still open
+        { at: 23 * DAY, register: 5, beneficiary: "owner", refused: true },     // back after its window
+    ];
+
+    // Lives through `history`; `upgraded` says whether the contract was upgraded at the cutoff, so
+    // that it refuses the registrations marked `refused`.
+    async function live(upgraded) {
+        const absent = new Set();
+        const beneficiaries = { owner: owner.address, recipient: recipient.address, operator: operator.address };
+        await (await token.approve(rewards.target, 10n * setup.STAKING_REQUIREMENT)).wait();
+        for (const step of history) {
+            const at = cutoff + step.at;
+            if (step.register !== undefined) {
+                const node = nodes[step.register];
+                await time.setNextBlockTimestamp(at);
+                const registration = register(node, solo(owner.address, beneficiaries[step.beneficiary]));
+                if (upgraded && step.refused) {
+                    await expect(registration).to.be.revertedWithCustomError(rewards, "NotGrandfathered");
+                    current = current.filter((n) => n !== node);
+                    absent.add(node);
+                } else {
+                    await (await registration).wait();
+                    absent.delete(node);
+                }
+            } else {
+                const node = nodes[step.exit ?? step.liquidate];
+                if (absent.has(node)) continue;
+                await time.setNextBlockTimestamp(at);
+                await (await remove(node, step.liquidate !== undefined, at)).wait();
+            }
+        }
+        await time.increaseTo(cutoff + 23 * DAY + HOUR);
+    }
+
+    async function entries() {
+        const result = {};
+        for (const node of nodes) result[node.index] = [...await rewards.grandfathered(node.ed25519)];
+        return result;
+    }
+
+    before(async function () {
+        [owner, operator, recipient] = await ethers.getSigners();
+        hasher = await setup.bn254Hasher();
+        token = await setup.deployToken();
+        pool = await upgrades.deployProxy(await ethers.getContractFactory(LEGACY_POOL), [owner.address, token.target]);
+        rewards = await upgrades.deployProxy(await ethers.getContractFactory(LEGACY_REWARDS),
+                                             setup.initArgs(token.target, pool.target));
+        await (await pool.setBeneficiary(rewards.target)).wait();
+        factory = await upgrades.deployProxy(await ethers.getContractFactory(LEGACY_FACTORY), [rewards.target]);
+        fold = await (await ethers.getContractFactory("MockERC20")).deploy("FOLD Token", "FOLD", 10n ** 27n);
+        swap = await (await ethers.getContractFactory("MockTokenSwap")).deploy(token.target, fold.target, 1, 4);
+        await (await fold.transfer(swap.target, 10n ** 26n)).wait();
+
+        // Nodes 0 to 2 and 4 to 8 are seeded at the launch; node 3 registers for another beneficiary.
+        await setup.seedNodes(rewards, owner.address, [0, 1, 2, 4, 5, 6, 8]);
+        current = nodes.filter((node) => [0, 1, 2, 4, 5, 6, 8].includes(node.index));
+        await (await rewards.start()).wait();
+        await (await token.approve(rewards.target, setup.STAKING_REQUIREMENT)).wait();
+        await (await register(nodes[3], solo(owner.address, recipient.address))).wait();
+        await time.increase(3 * HOUR);
+        cutoff = await time.latest() + 1;
+        await time.increaseTo(cutoff);
+        snapshotId = await network.provider.send("evm_snapshot");
+    });
+
+    afterEach(async function () {
+        await network.provider.send("evm_revert", [snapshotId]);
+        snapshotId = await network.provider.send("evm_snapshot");
+        rewards = await ethers.getContractAt(LEGACY_REWARDS, rewards.target);
+        current = nodes.filter((node) => [0, 1, 2, 3, 4, 5, 6, 8].includes(node.index));
+    });
+
+    it("are the entries of a contract upgraded at the cutoff", async function () {
+        const { serviceNodes, exitList } = await snapshot([nodes[4]]);
+        const snapshotCurrent = current;
+
+        await live(false);
+        await upgrade();
+        const result = await buildSeeds({ remote, rewards: rewards.target, snapshot: serviceNodes, exitList, cutoff });
+        expect(result.check.mismatches).to.deep.equal([]);
+        expect(result.check.notInContract).to.deep.equal([]);
+        for (const tx of result.transactions) await (await owner.sendTransaction({ to: tx.to, data: tx.data })).wait();
+        const seeded = await entries();
+        const list = formatList(result);
+
+        await network.provider.send("evm_revert", [snapshotId]);
+        snapshotId = await network.provider.send("evm_snapshot");
+        rewards = await ethers.getContractAt(LEGACY_REWARDS, rewards.target);
+        current = snapshotCurrent;
+        await upgrade();
+        await live(true);
+        const native = await entries();
+
+        expect(seeded).to.deep.equal(native);
+        // Each case of the history ends in the entry it should.
+        const day = BigInt(DAY);
+        const left = (offset) => [owner.address, BigInt(cutoff + offset) + 21n * day];
+        expect(native[0]).to.deep.equal([ethers.ZeroAddress, 0n]);                     // never left
+        expect(native[1]).to.deep.equal(left(15 * DAY));                                // still open
+        expect(native[2]).to.deep.equal(left(HOUR));                                    // expired
+        expect(native[3]).to.deep.equal([recipient.address, STAKED]);                   // came back
+        expect(native[4]).to.deep.equal(left(3 * HOUR));                                // liquidated
+        expect(native[5]).to.deep.equal(left(2 * HOUR));                                // came back too late
+        expect(native[6]).to.deep.equal(left(5 * HOUR));                                // came back for another beneficiary
+        expect(native[7]).to.deep.equal([ethers.ZeroAddress, 0n]);                     // new after the cutoff
+        expect(native[8]).to.deep.equal(left(DAY + 5 * HOUR));                          // came back, left again
+        expect(list).to.include("which the upgraded contract would have refused");
+    });
+
+    it("stop at a node that left without being in oxend's list", async function () {
+        const { serviceNodes, exitList } = await snapshot();
+        const key = serviceNodes.result.service_node_states.find((info) =>
+            BigInt("0x" + info.service_node_pubkey) === nodes[1].ed25519).pubkey_bls;
+        serviceNodes.result.service_node_states = serviceNodes.result.service_node_states.filter((info) => info.pubkey_bls !== key);
+        await live(false);
+        await expect(buildSeeds({ remote, rewards: rewards.target, snapshot: serviceNodes, exitList, cutoff }))
+            .to.be.rejectedWith(`BN254 key ${key}`);
+    });
+
+    it("report a node whose operator beneficiary differs between oxend and the contract", async function () {
+        const { serviceNodes, exitList } = await snapshot();
+        const info = serviceNodes.result.service_node_states.find((i) => BigInt("0x" + i.service_node_pubkey) === nodes[0].ed25519);
+        info.contributors[0].beneficiary = operator.address;
+        const result = await buildSeeds({ remote, rewards: rewards.target, snapshot: serviceNodes, exitList, cutoff });
+        expect(result.check.mismatches).to.have.length(1);
+        expect(result.check.mismatches[0]).to.include(`operator beneficiary ${owner.address}, oxend ${operator.address}`);
+    });
+});
